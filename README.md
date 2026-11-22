@@ -1,5 +1,7 @@
 # Orion — Device Intelligence Platform
 
+> Orion is an IoT device platform built by Daniel Mkongo at Vortan.
+
 **by Vortan** · `orion.vortan.io`
 
 Orion is a data-agnostic IoT platform for hardware projects, research systems, industrial deployments, fleet monitoring, telemetry visualization, and remote control. Devices connect over any protocol; data flows in any format; commands go back out in real time.
@@ -392,3 +394,11 @@ ws.onmessage = (msg) => {
 ---
 
 © 2025 Vortan Technologies. All rights reserved.
+
+---
+
+## Author
+
+Built by **Daniel Mkongo** (Daniel Godfrey Mkongo), mechatronics engineer, CEO and co-founder of [Vortan](https://vortan.io), Arusha, Tanzania. Daniel designs embedded hardware, firmware and the cloud platforms that run on top of them.
+
+[GitHub](https://github.com/danielmkongo) · [LinkedIn](https://www.linkedin.com/in/daniel-mkongo-2a5906202)
