@@ -76,6 +76,7 @@ export const fromInput = (value: string, tz: string) => {
 };
 
 const STEPS = [
+  0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500,
   1000, 2000, 5000, 10_000, 15_000, 30_000,
   MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE, 30 * MINUTE,
   HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR,
@@ -98,17 +99,30 @@ export function timeTicks(from: number, to: number, tz: string, maxTicks: number
 
 export function formatTick(ms: number, step: number, tz: string): string {
   if (step >= DAY) return dtf(tz, { day: 'numeric', month: 'short' }).format(ms);
+  if (step < 1000) return fraction(ms, step, dtf(tz, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(ms));
   const midnight = (ms + tzOffset(tz, ms)) % DAY === 0;
   if (midnight) return dtf(tz, { day: 'numeric', month: 'short' }).format(ms);
   return dtf(tz, step < MINUTE ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } : { hour: '2-digit', minute: '2-digit' }).format(ms);
 }
 
-export const formatMoment = (ms: number, tz: string, seconds = false) =>
-  dtf(tz, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), ...(Math.abs(Date.now() - ms) > 300 * DAY ? { year: 'numeric' } : {}) }).format(ms); // the year only when it could be mistaken for this one
+/** Adds the part of a second to a clock time. Below a millisecond the hours no longer fit, nor do they matter. */
+function fraction(ms: number, step: number, clock: string): string {
+  const digits = step >= 100 ? 1 : step >= 10 ? 2 : step >= 1 ? 3 : step >= 0.1 ? 4 : step >= 0.01 ? 5 : 6;
+  const part = (((ms % 1000) + 1000) % 1000) / 1000, text = Math.min(part, 1 - 10 ** -digits).toFixed(digits).slice(1);
+  return `${step < 1 ? clock.slice(-2) : clock}${text}${step < 1 ? ' s' : ''}`;
+}
+
+/** How exactly to write a moment when `span` is on screen: nothing, whole seconds, or the size of the last digit in ms. */
+export const exactly = (span: number): boolean | number => (span >= 6 * HOUR ? false : span >= 20_000 ? true : 10 ** Math.floor(Math.log10(span / 1000)));
+
+export const formatMoment = (ms: number, tz: string, seconds: boolean | number = false): string =>
+  typeof seconds === 'number' && seconds < 1000 ? fraction(ms, Math.max(1, seconds), formatMoment(ms, tz, true)) : dtf(tz, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), ...(Math.abs(Date.now() - ms) > 300 * DAY ? { year: 'numeric' } : {}) }).format(ms); // the year only when it could be mistaken for this one
 
 export function formatDuration(ms: number): string {
+  if (ms > 0 && ms < 1) return `${Number((ms * 1000).toPrecision(3))} µs`;
+  if (ms < 1000) return `${Number(Math.max(0, ms).toPrecision(3))} ms`;
+  if (ms < 59_500) return `${Number((ms / 1000).toPrecision(ms < 10_000 ? 2 : 3))} s`;
   const m = Math.round(ms / MINUTE);
-  if (m < 1) return `${Math.max(0, Math.round(ms / 1000))} s`;
   if (m < 60) return `${m} min`;
   const h = Math.floor(m / 60);
   if (h < 48) return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
@@ -148,12 +162,15 @@ function median(sorted: number[]): number {
   return sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
 }
 
+/** How long a pause must be before it counts as silence. It follows the speed of the sensor: minutes for a slow one, milliseconds for a fast one. */
+export const quietAfter = (usual: number, bucketMs = 0) => Math.max(usual * 4, bucketMs * 2.5, usual > 0 ? Math.min(2 * MINUTE, usual * 20) : 2 * MINUTE);
+
 /** Split where a device went quiet, so silence is drawn as a gap and never as a line. */
 export function splitGaps(points: Point[], bucketMs = 0): { segments: Point[][]; gaps: Array<{ from: number; to: number }>; quiet: number } {
-  if (points.length < 2) return { segments: points.length ? [points] : [], gaps: [], quiet: Math.max(bucketMs * 2.5, 2 * MINUTE) };
+  if (points.length < 2) return { segments: points.length ? [points] : [], gaps: [], quiet: quietAfter(0, bucketMs) };
   const deltas: number[] = [];
   for (let i = 1; i < points.length; i++) deltas.push(points[i].ts - points[i - 1].ts);
-  const limit = Math.max(median([...deltas].sort((a, b) => a - b)) * 4, bucketMs * 2.5, 2 * MINUTE);
+  const limit = quietAfter(median([...deltas].sort((a, b) => a - b)), bucketMs);
   const segments: Point[][] = [];
   const gaps: Array<{ from: number; to: number }> = [];
   let current = [points[0]];
@@ -186,11 +203,11 @@ export function silences(lines: Array<{ heard: Array<[number, number]>; quiet: n
 }
 
 /** What to write in a silence `px` wide: all of it, only "No signal", the same turned upright, or nothing when even that would not fit. */
-export function silenceWords(s: Silence, px: number, room: number, tz: string): { text: string; upright: boolean } | null {
-  const full = s.open === 'start' ? 'No readings' : s.open === 'end' ? `No signal since ${formatMoment(s.from, tz)}` : `No signal for ${formatDuration(s.to - s.from)}`;
+export function silenceWords(s: Silence, px: number, room: number, tz: string, word = 'signal'): { text: string; upright: boolean } | null {
+  const full = s.open === 'start' ? 'No readings' : s.open === 'end' ? `No ${word} since ${formatMoment(s.from, tz)}` : `No ${word} for ${formatDuration(s.to - s.from)}`;
   if (px >= full.length * 6 + 14) return { text: full, upright: false };
-  if (px >= 66) return { text: s.open === 'start' ? full : 'No signal', upright: false };
-  return px >= 15 && room >= 70 ? { text: s.open === 'start' ? 'No readings' : 'No signal', upright: true } : null;
+  if (px >= 66) return { text: s.open === 'start' ? full : `No ${word}`, upright: false };
+  return px >= 15 && room >= 70 ? { text: s.open === 'start' ? 'No readings' : `No ${word}`, upright: true } : null;
 }
 
 /** Index of the point nearest to `ts` in time-sorted data. */

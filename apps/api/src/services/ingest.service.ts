@@ -3,6 +3,7 @@ import { realtimeService } from './realtime.service.js';
 import { geofenceService } from './geofence.service.js';
 import { storedTimestamp } from '../lib/device-time.js';
 import { isFieldKey } from '../lib/input.js';
+import { readBlock, waveService } from './wave.service.js';
 
 export type Scalar = number | string | boolean;
 
@@ -83,15 +84,27 @@ export function scalarFields(body: Record<string, unknown>): Record<string, Scal
  */
 export async function ingestFromDevice(device: any, body: Record<string, unknown>): Promise<string | null> {
   const fields = scalarFields(body);
-  if (!Object.keys(fields).length) return null;
+  const block = readBlock(body, device);
+  if (!Object.keys(fields).length && !block) return null;
 
   const deviceId = String(device._id);
   const orgId = String(device.orgId);
-  const timestamp = storedTimestamp(body.timestamp, device).toISOString();
+  let timestamp = storedTimestamp(body.timestamp, device).toISOString();
+  // What rules and open pages see on top of the stored reading: the lowest and highest, and the newest sample.
+  let ranges: Record<string, { min: number; max: number }> = {}, newest: Record<string, Scalar> = {};
+  if (block) {
+    const fresh = await waveService.store(deviceId, orgId, block, block.floating);
+    timestamp = new Date(Math.floor(block.t0 + (block.n / block.rate) * 1000)).toISOString();
+    if (!fresh) return timestamp; // the same block sent again
+    const sum = waveService.summary(block);
+    // A value the device worked out itself wins.
+    for (const [k, v] of Object.entries(sum.fields)) fields[k] ??= v;
+    ranges = sum.ranges; newest = sum.last;
+  }
   const location = extractLocation(fields);
 
-  const previous = await telemetryService.ingest(deviceId, orgId, { deviceId, timestamp, fields, location: location as any });
-  realtimeService.emitTelemetry(orgId, deviceId, fields, location, timestamp);
+  const previous = await telemetryService.ingest(deviceId, orgId, { deviceId, timestamp, fields, location: location as any }, ranges);
+  realtimeService.emitTelemetry(orgId, deviceId, { ...newest, ...fields }, location, timestamp);
   if (location && previous) {
     geofenceService.checkTransitions(deviceId, orgId, previous, location, device.name)
       .catch(err => console.error('[geofence] check failed:', err.message));

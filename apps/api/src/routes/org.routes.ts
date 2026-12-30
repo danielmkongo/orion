@@ -7,6 +7,7 @@ import { Dashboard } from '../models/Dashboard.js';
 import { GeneratedCode } from '../models/GeneratedCode.js';
 import { Organization } from '../models/Organization.js';
 import { Device } from '../models/Device.js';
+import { Wave } from '../models/Wave.js';
 import { Telemetry } from '../models/Telemetry.js';
 import { Alert } from '../models/Alert.js';
 import { Rule } from '../models/Rule.js';
@@ -57,6 +58,7 @@ export async function orgRoutes(app: FastifyInstance) {
     await Promise.all([
       Device.deleteMany({ orgId }),
       Telemetry.deleteMany({ orgId }),
+      Wave.deleteMany({ orgId }),
       Alert.deleteMany({ orgId }),
       Rule.deleteMany({ orgId }),
       OtaJob.deleteMany({ orgId }),

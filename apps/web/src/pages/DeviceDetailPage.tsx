@@ -1336,6 +1336,21 @@ export function DeviceDetailPage() {
             );
           })()}
 
+          {/* ── Fast sensors ── */}
+          {(d.payloadFormat ?? 'json') === 'json' && (() => {
+            const block = JSON.stringify({ api_key: apiKeyVisible ? currentKey : `${currentKey?.slice(0, 8) ?? ''}••••••••`, samples: { rate: 3200, values: { ax: [0.01, 0.12, -0.08], ay: [0.02, 0.01, -0.03] } } }, null, 2);
+            return (
+              <details style={{ marginTop: 14, fontSize: 13 }}>
+                <summary style={{ cursor: 'pointer' }}>Fast sensors: vibration, current, sound</summary>
+                <p className="dim" style={{ margin: '10px 0', lineHeight: 1.6 }}>Send many samples in one message, for example one second at a time. <code className="mono">rate</code> is samples per second. Every sample is kept and can be opened in <Link className="acc" to={`/analytics?device=${id}`}>Analytics</Link>. Add <code className="mono">start</code> (time of the first sample) if the device knows it. To make messages smaller, give a parameter as <code className="mono">{'{ "b64": "…", "type": "i16", "scale": 0.001 }'}</code>.</p>
+                <div style={{ position: 'relative' }}>
+                  <button onClick={() => copyText(block).then(() => toast.success('Copied!'))} className="btn btn-ghost btn-sm" style={{ position: 'absolute', top: 6, right: 6, gap: 4, fontSize: 11 }}><Copy size={10} /> Copy</button>
+                  <pre className="panel" style={{ padding: '14px 16px', fontSize: 11, fontFamily: 'var(--font-mono)', overflowX: 'auto', lineHeight: 1.6, margin: 0 }}>{block}</pre>
+                </div>
+              </details>
+            );
+          })()}
+
         </div>
       </div>
 

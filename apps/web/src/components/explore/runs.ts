@@ -39,8 +39,9 @@ export function compareRuns(runs: Run[], series: Array<Timeseries['series'][stri
 
 /** "+3 days 4 h" along the bottom of a comparison. */
 export function elapsed(ms: number): string {
+  if (Math.abs(ms) < 1e-6) return 'Start';
+  if (Math.abs(ms) < 60_000) return formatDuration(ms);
   const h = Math.round(ms / 360_000) / 10;
-  if (Math.abs(ms) < 60_000) return 'Start';
   if (Math.abs(h) < 1) return `${Math.round(ms / 60_000)} min`;
   if (Math.abs(h) < 48) return `${h} h`;
   const d = Math.trunc(h / 24), r = Math.round(h - d * 24);

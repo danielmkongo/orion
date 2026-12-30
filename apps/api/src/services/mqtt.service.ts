@@ -5,7 +5,7 @@ import { commandService, ackStatus } from './command.service.js';
 import { ingestFromDevice, parsePayload } from './ingest.service.js';
 import { commandBus } from './command-bus.js';
 
-const MAX_MESSAGE = 64 * 1024;
+const MAX_MESSAGE = 2 * 1024 * 1024; // room for a block of fast samples
 
 function formatPayload(data: Record<string, unknown>, format: string): string {
   switch (format) {

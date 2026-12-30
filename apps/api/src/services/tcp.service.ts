@@ -5,7 +5,8 @@ import { commandService, ackStatus } from './command.service.js';
 import { ingestFromDevice, parseLoose } from './ingest.service.js';
 import { commandBus } from './command-bus.js';
 
-const MAX_LINE = 64 * 1024;
+const MAX_LINE = 2 * 1024 * 1024; // room for a block of fast samples
+const MAX_LOGIN = 64 * 1024;
 const LOGIN_TIMEOUT_MS = 15_000;
 const IDLE_TIMEOUT_MS = 30 * 60_000;
 
@@ -52,7 +53,7 @@ export function startTcpServer(): net.Server {
 
     socket.on('data', chunk => {
       buf += chunk.toString();
-      if (buf.length > MAX_LINE) { socket.destroy(); return; }
+      if (buf.length > (device ? MAX_LINE : MAX_LOGIN)) { socket.destroy(); return; }
       const lines = buf.split('\n');
       buf = lines.pop() ?? '';
       // One line at a time: the key must be checked before the readings behind it.

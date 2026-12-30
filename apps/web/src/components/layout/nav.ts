@@ -1,5 +1,5 @@
 import {
-  LayoutDashboard, Activity, Bell, Map, Cpu, Sliders, Download, Zap, BarChart3, Users, Settings, Layout, Telescope,
+  LayoutDashboard, Activity, Bell, Map, Cpu, Sliders, Download, Zap, BarChart3, Users, Settings, Layout, Telescope, FlaskConical,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -9,6 +9,7 @@ export interface NavItem { href: string; label: string; icon: LucideIcon; group?
 export const NAV: NavItem[] = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, hint: 'The whole fleet at a glance' },
   { href: '/explore', label: 'Explore', icon: Activity, group: 'Monitor', hint: 'Every reading, back through time' },
+  { href: '/analytics', label: 'Analytics', icon: FlaskConical, hint: 'Trends, spectra, energy and other tools that suit your data' },
   { href: '/alerts', label: 'Alerts', icon: Bell, hint: 'What needs attention' },
   { href: '/map', label: 'Map', icon: Map, hint: 'Live positions, zones and routes' },
   { href: '/devices', label: 'Devices', icon: Cpu, group: 'Devices', hint: 'Register and manage hardware' },

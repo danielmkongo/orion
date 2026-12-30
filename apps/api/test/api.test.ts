@@ -114,6 +114,104 @@ describe.skipIf(!LOCAL)('api', () => {
     expect(indexes.filter(x => x.expireAfterSeconds != null)).toEqual([]);
   });
 
+  describe('fast samples', () => {
+    const RATE = 3200, N = 10_000, start = Date.now() - HOUR + 0.25;
+    const ax = Array.from({ length: N }, (_, i) => 2 * Math.sin(2 * Math.PI * 50 * i / RATE));
+    let d: any;
+    const get = async (path: string, token = a.accessToken) => (await api('GET', path, { token }));
+    const series = async (from: number, to: number, points = 500) => (await get(`/telemetry/timeseries?deviceId=${d._id}&fields=ax&from=${from}&to=${to}&points=${points}`)).data;
+
+    beforeAll(async () => {
+      d = (await api('POST', '/devices', { token: a.accessToken, body: { name: 'Motor', category: 'energy' } })).data;
+      await api('POST', '/rules', { token: a.accessToken, body: { name: 'Shaking', triggerType: 'telemetry', deviceIds: [d._id], conditions: [{ field: 'ax', operator: 'gt', value: 1.9 }], priority: 'high', isEnabled: true, actions: [{ type: 'alert', config: {} }] } });
+      expect((await api('POST', '/telemetry/ingest', { key: d.apiKey, body: { temp: 40, samples: { start, rate: RATE, values: { ax } } } })).status).toBe(200);
+    });
+
+    it('keeps every sample at its exact time and gives them back', async () => {
+      const { data } = await get(`/telemetry/raw?deviceId=${d._id}&fields=ax,temp,ax_rms&from=${start - 1000}&to=${start + 10_000}`);
+      expect(data.waves.ax).toMatchObject({ used: N, total: N });
+      expect(data.waves.ax.blocks[0]).toMatchObject({ rate: RATE, n: 4096 });
+      expect(data.waves.ax.blocks[0].t0).toBeCloseTo(start, 2);
+      expect(data.waves.ax.blocks[1].t0).toBeCloseTo(start + 4096 / RATE * 1000, 2);
+      const got = data.waves.ax.blocks.flatMap((x: any) => { const buf = Buffer.from(x.b64, 'base64'); return Array.from({ length: x.n }, (_, i) => buf.readFloatLE(i * 4)); });
+      expect(Math.max(...got.map((v: number, i: number) => Math.abs(v - ax[i])))).toBeLessThan(1e-6);
+      expect(data.readings.temp.v).toEqual([40]);
+      expect(data.readings.ax_rms.v[0]).toBeCloseTo(Math.SQRT2, 2);
+      const part = (await get(`/telemetry/raw?deviceId=${d._id}&fields=ax&from=${start}&to=${start + 3000}&max=1000`)).data.waves.ax;
+      expect(part.used).toBe(1000); expect(Math.abs(part.total - 9601)).toBeLessThan(3);
+      expect(part.blocks[0].t0).toBeCloseTo(start + 8601 / RATE * 1000, 1);
+    });
+
+    it('draws the same peaks at every zoom, down to single samples', async () => {
+      for (const [from, to] of [[start - 12 * HOUR, Date.now()], [start - 5000, start + 10_000], [start + 100, start + 2100], [start + 500, start + 900]]) {
+        const r = await series(from, to);
+        expect(r.bucketMs).toBeGreaterThan(0);
+        expect(r.stats.ax.max).toBeCloseTo(2, 2); expect(r.stats.ax.min).toBeCloseTo(-2, 2); expect(Math.abs(r.stats.ax.avg)).toBeLessThan(0.02);
+        expect(r.series.ax.length).toBeLessThanOrEqual(501);
+        const inside = Math.min(to, start + N / RATE * 1000) - Math.max(from, start);
+        expect(Math.abs(r.stats.ax.count - inside * RATE / 1000)).toBeLessThan(RATE / 1000 * 15);
+      }
+      const near = await series(start + 1000, start + 1050);
+      expect(near.bucketMs).toBe(0);
+      expect(near.series.ax).toHaveLength(161);
+      expect(near.series.ax[1][0] - near.series.ax[0][0]).toBeCloseTo(1000 / RATE, 2);
+      expect((await series(start - 2 * HOUR, start - HOUR)).series.ax).toEqual([]);
+    });
+
+    it('shows the newest sample, the speed, and lets a rule see the highest one', async () => {
+      const latest = (await get(`/telemetry/latest?deviceId=${d._id}`)).data;
+      expect(latest.waves).toEqual({ ax: RATE }); expect(latest.fields.ax).toBeCloseTo(ax[N - 1], 4); expect(latest.fields.ax_peak).toBeCloseTo(2, 2);
+      const edge = (await get(`/telemetry/extent?deviceId=${d._id}`)).data;
+      expect(edge.step).toBeCloseTo(1000 / RATE, 6); expect(edge.first).toBeCloseTo(start, 1);
+      await wait(300);
+      expect(JSON.stringify((await get('/alerts')).data)).toContain('Shaking');
+    });
+
+    it('stores a repeated block once, joins blocks sent without a start, and reads packed values', async () => {
+      const count = () => mongoose.connection.collection('waves').countDocuments({ deviceId: new mongoose.Types.ObjectId(d._id) });
+      const before = await count();
+      await api('POST', '/telemetry/ingest', { key: d.apiKey, body: { temp: 40, samples: { start, rate: RATE, values: { ax } } } });
+      expect(await count()).toBe(before);
+      const packed = Buffer.alloc(2000); for (let i = 0; i < 1000; i++) packed.writeInt16LE(i, i * 2);
+      const send = () => api('POST', '/telemetry/ingest', { key: d.apiKey, body: { samples: { rate: 1000, values: { iw: { b64: packed.toString('base64'), type: 'i16', scale: 0.5, offset: 1 } } } } });
+      const t = Date.now(); await send(); await wait(Math.max(0, 1000 - (Date.now() - t))); await send();
+      const { data } = await get(`/telemetry/raw?deviceId=${d._id}&fields=iw&from=${Date.now() - 60_000}&to=${Date.now()}`);
+      expect(data.waves.iw.blocks).toHaveLength(2);
+      expect(data.waves.iw.blocks[1].t0 - data.waves.iw.blocks[0].t0).toBeCloseTo(1000, 2);
+      expect(Buffer.from(data.waves.iw.blocks[0].b64, 'base64').readFloatLE(4 * 999)).toBe(500.5);
+    });
+
+    it('takes blocks over TCP and MQTT too, and ignores nonsense', async () => {
+      const m = (await api('POST', '/devices', { token: a.accessToken, body: { name: 'Clamp', serialNumber: 'CLAMP-1', protocol: 'mqtt', category: 'energy' } })).data;
+      const block = (n: number) => ({ samples: { start: start + n * 5000, rate: 5000, values: { i: Array.from({ length: 20_000 }, (_, k) => Number(Math.sin(k / 16).toFixed(5))) } } });
+      mqttSay('/CLAMP-1/data', { api_key: m.apiKey, ...block(0) });
+      const socket = net.connect(7953, '127.0.0.1'); socket.write(`${m.apiKey}\n`); await wait(300); socket.write(`${JSON.stringify(block(1))}\n`); await wait(900); socket.end();
+      const used = async () => (await get(`/telemetry/raw?deviceId=${m._id}&fields=i&from=${start - 1000}&to=${start + 20_000}`)).data.waves.i?.used;
+      expect(await used()).toBe(40_000);
+      for (const samples of [{ rate: 0, values: { i: [1] } }, { rate: 100, values: { i: 'x' } }, { rate: 100 }, { rate: 1e9, values: { i: [1] } }, [1, 2]])
+        expect((await api('POST', '/telemetry/ingest', { key: m.apiKey, body: { samples } })).status).toBe(200);
+      expect(await used()).toBe(40_000);
+      expect((await api('POST', '/telemetry/ingest', { key: m.apiKey, body: { samples: 7 } })).status).toBe(200);
+      expect((await get(`/telemetry/latest?deviceId=${m._id}`)).data.fields.samples).toBe(7);
+      const log = (await get(`/telemetry/ingest-log?deviceId=${d._id}`)).data.data;
+      expect(JSON.stringify(log.map((x: any) => x.parsedBody)).length).toBeLessThan(5000);
+    });
+
+    it('keeps them inside the workspace, renames them and clears them with the readings', async () => {
+      for (const p of ['raw', 'timeseries']) expect((await get(`/telemetry/${p}?deviceId=${d._id}&fields=ax&from=${start}&to=${start + 1000}`, b.accessToken)).status).toBe(404);
+      expect((await api('GET', `/telemetry/raw?deviceId=${d._id}&fields=ax`)).status).toBe(401);
+      await mongoose.connection.collection('devices').updateOne({ _id: new mongoose.Types.ObjectId(d._id) }, { $set: { 'waves.ax': RATE } });
+      const renamed = await api('POST', `/devices/${d._id}/rename-field`, { token: a.accessToken, body: { oldKey: 'ax', newKey: 'axial' } });
+      if (renamed.status === 200) expect((await get(`/telemetry/latest?deviceId=${d._id}`)).data.waves).toHaveProperty('axial');
+      expect(renamed.status).toBe(200);
+      expect((await api('DELETE', `/devices/${d._id}/telemetry`, { token: a.accessToken })).status).toBe(200);
+      expect(await mongoose.connection.collection('waves').countDocuments({ deviceId: new mongoose.Types.ObjectId(d._id) })).toBe(0);
+      for (const x of (await get('/devices')).data.devices) if (['Motor', 'Clamp'].includes(x.name)) await api('DELETE', `/devices/${x._id}`, { token: a.accessToken });
+      for (const r of (await get('/rules')).data.data ?? (await get('/rules')).data) await api('DELETE', `/rules/${r._id}`, { token: a.accessToken });
+      await mongoose.connection.collection('alerts').deleteMany({ deviceId: new mongoose.Types.ObjectId(d._id) });
+    });
+  });
+
   describe('explore', () => {
     const state = (over = {}) => ({ devices: [device._id], fields: ['level'], runs: [], comparing: false, stacked: false, normalize: false, area: false, span: 3_600_000, ...over });
     it('says where the readings begin and end, only to people of that workspace', async () => {
@@ -122,7 +220,7 @@ describe.skipIf(!LOCAL)('api', () => {
       await mongoose.connection.collection('devices').updateOne({ _id: own!._id }, { $set: { timestampFormat: 'utc' } });
       await mongoose.connection.collection('telemetries').insertMany([0, 1, 200].map(n => ({ deviceId: own!._id, orgId: own!.orgId, timestamp: new Date(t0 + n * 24 * HOUR), fields: { level: n } })));
       const { data } = await api('GET', `/telemetry/extent?deviceId=${d._id}&around=${t0 + 100 * 24 * HOUR}`, { token: a.accessToken });
-      expect(data).toEqual({ first: t0, last: t0 + 200 * 24 * HOUR, before: t0 + 24 * HOUR, after: t0 + 200 * 24 * HOUR });
+      expect(data).toEqual({ first: t0, last: t0 + 200 * 24 * HOUR, before: t0 + 24 * HOUR, after: t0 + 200 * 24 * HOUR, step: expect.any(Number), waves: {} });
       expect((await api('GET', `/telemetry/extent?deviceId=${d._id}`, { token: b.accessToken })).status).toBe(404);
       expect((await api('GET', '/telemetry/extent?deviceId=nope', { token: a.accessToken })).status).toBe(400);
       // Years back, not only the last 400 days.
@@ -139,6 +237,10 @@ describe.skipIf(!LOCAL)('api', () => {
       const me = await mongoose.connection.collection('users').findOne({ email: 'alice@example.com' });
       const mate = await signUp('mate'); await mongoose.connection.collection('users').updateOne({ email: 'mate@example.com' }, { $set: { orgId: me!.orgId } });
       const token = (await api('POST', '/auth/login', { body: { email: 'mate@example.com', password: PASSWORD } })).data.accessToken ?? mate.accessToken;
+      const setup = { open: true, tools: [{ id: 'spectrum', params: { window: 'hann', top: 5, bad: { x: 1 } } }], kinds: { [`${device._id}:level`]: 'level' }, formulas: [{ key: 'f_p', label: 'Power', unit: 'W', expr: 'v * i' }, { key: 'bad.key', expr: '1' }], secret: 1 };
+      expect((await api('PATCH', `/views/${made.data.id}`, { token: a.accessToken, body: { state: state({ analysis: setup }) } })).data.state.analysis).toEqual({
+        open: true, auto: false, tools: [{ id: 'spectrum', params: { window: 'hann', top: 5 } }], kinds: setup.kinds, formulas: [setup.formulas[0]],
+      });
       const seen = async (t: string) => (await api('GET', '/views', { token: t })).data.data.map((v: any) => v.name);
       expect(await seen(token)).toEqual([]);
       expect((await api('PATCH', `/views/${made.data.id}`, { token: a.accessToken, body: { shared: true } })).data.shared).toBe(true);

@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { telemetryApi, type SeriesPoint, type Timeseries } from '@/api/telemetry';
 import { describeSeries, type FieldInfo } from '@/components/charts/TelemetryExplorer';
 import { answers } from '@/components/charts/answers';
-import { DAY, MINUTE, formatDuration, formatMoment, formatValue, type Point } from '@/components/charts/time';
+import { DAY, MINUTE, exactly, formatDuration, formatMoment, formatValue, type Point } from '@/components/charts/time';
 import { compareRuns, type Run } from './runs';
 import type { TimeLine } from './Timeline';
 
@@ -13,13 +13,18 @@ const Key = ({ line }: { line: TimeLine }) => <span className="chart-key" style=
 /** The figures behind the part on screen, for each device. */
 export function usePeriod(devices: string[], fields: string[], from: number, to: number) {
   const keys = [...fields].sort();
-  return useQueries({
+  // Several queries at once do not hand on what they had before, so it is kept here: the figures stay until the new ones arrive.
+  const kept = useRef<Record<string, Timeseries | undefined>>({});
+  const got = useQueries({
     queries: devices.map(id => ({
-      queryKey: ['explore-period', id, keys.join(), Math.round(from / 1000), Math.round(to / 1000)], enabled: keys.length > 0 && to > from,
-      queryFn: () => telemetryApi.timeseries(id, keys, from, to, 400), staleTime: MINUTE, placeholderData: (p: Timeseries | undefined) => p,
+      queryKey: ['explore-period', id, keys.join(), from, to], enabled: keys.length > 0 && to > from,
+      queryFn: () => telemetryApi.timeseries(id, keys, from, to, 400), staleTime: MINUTE,
     })),
-    combine: r => ({ data: Object.fromEntries(devices.map((id, i) => [id, r[i].data])) as Record<string, Timeseries | undefined>, stale: r.some(x => x.isPlaceholderData || x.isPending) }),
+    combine: r => ({ data: Object.fromEntries(devices.map((id, i) => [id, r[i].data])) as Record<string, Timeseries | undefined>, stale: r.some(x => x.isPending) }),
   });
+  for (const id of devices) if (got.data[id]) kept.current[id] = got.data[id];
+  const missing = devices.some(id => !got.data[id]);
+  return useMemo(() => (missing ? { stale: got.stale, data: Object.fromEntries(devices.map(id => [id, got.data[id] ?? kept.current[id]])) as Record<string, Timeseries | undefined> } : got), [got, missing, devices]);
 }
 
 export function Facts({ lines, period, stale, fields, device, alerts, tz, table, onShow }: {
@@ -48,7 +53,7 @@ export function Facts({ lines, period, stale, fields, device, alerts, tz, table,
   const window = lines.map(l => period[l.device]).find(Boolean)!;
   return (
     <div className={stale ? 'facts is-stale' : 'facts'} aria-busy={stale}>
-      <p className="explore-showing">Figures for <b>{formatMoment(window.from, tz)} to {formatMoment(window.to, tz)}</b> <span>the part on screen</span></p>
+      <p className="explore-showing">Figures for <b>{formatMoment(window.from, tz, exactly(window.to - window.from))} to {formatMoment(window.to, tz, exactly(window.to - window.from))}</b> <span>the part on screen</span></p>
       <div className="explorer-stats">{lines.map(l => {
         const s = period[l.device]?.stats[l.field], spread = s ? s.max - s.min : 0;
         return <div key={l.id} className="explorer-stat"><div className="explorer-stat-name"><Key line={l} />{l.label}</div>
@@ -58,7 +63,7 @@ export function Facts({ lines, period, stale, fields, device, alerts, tz, table,
       {replies.length > 0 && <div className="explorer-asks" role="group" aria-label="Ask about this data">{replies.map(r => <button key={r.ask} type="button" className={`btn btn-sm ${asked === r.ask ? 'btn-on' : ''}`} aria-pressed={asked === r.ask} onClick={() => { setAsked(asked === r.ask ? null : r.ask); if (r.needsBefore) setWantBefore(true); }}>{r.ask}</button>)}</div>}
       {reply && <ul className="explorer-answer" aria-live="polite">{reply.lines.map(l => <li key={l.text}>{l.text}{l.t != null && <button type="button" className="over-link" onClick={() => onShow(l.t!)}>Show me</button>}</li>)}</ul>}
       {table && <div className="table-responsive explorer-table"><table className="table"><thead><tr><th>Time</th>{lines.map(l => <th key={l.id}>{l.label}{l.unit && ` (${l.unit})`}</th>)}</tr></thead>
-        <tbody>{rows.slice(0, 200).map(([t, row]) => <tr key={t}><td className="mono">{formatMoment(t, tz, true)}</td>{lines.map(l => <td key={l.id} className="mono num">{formatValue(row[l.id])}</td>)}</tr>)}</tbody></table>
+        <tbody>{rows.slice(0, 200).map(([t, row]) => <tr key={t}><td className="mono">{formatMoment(t, tz, exactly(Math.min(20_000, window.to - window.from)))}</td>{lines.map(l => <td key={l.id} className="mono num">{formatValue(row[l.id])}</td>)}</tr>)}</tbody></table>
         {rows.length > 200 && <p className="faint" style={{ fontSize: 12, padding: '10px 0' }}>Showing the latest 200 of {rows.length}. Export for all of them.</p>}</div>}
     </div>
   );

@@ -66,32 +66,37 @@ const HAS_ZONE = /(z|[+-]\d{2}:?\d{2})$/i;
  * to the time of arrival, expressed in that device's own convention so all its points stay comparable.
  */
 export function storedTimestamp(raw: unknown, clock: DeviceClock, now = Date.now()): Date {
-  const arrival = () => new Date(toStored(now, clock));
+  return new Date(parseStamp(raw, clock, now) ?? toStored(now, clock));
+}
+
+/** The same in milliseconds, with any fraction kept; null when the time is missing or unreadable. */
+export function parseStamp(raw: unknown, clock: DeviceClock, now = Date.now()): number | null {
 
   // Unix time (seconds or milliseconds) is always real UTC.
   const numeric = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d{10}(\d{3})?$/.test(raw.trim()) ? Number(raw) : NaN;
   if (Number.isFinite(numeric)) {
     const ms = numeric < 1e11 ? numeric * 1000 : numeric;
-    return plausible(ms, now) ? new Date(toStored(ms, clock)) : arrival();
+    const whole = Math.floor(ms);
+    return plausible(ms, now) ? toStored(whole, clock) + (ms - whole) : null;
   }
 
-  if (typeof raw !== 'string' || !raw.trim()) return arrival();
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   const text = raw.trim();
   const zoned = HAS_ZONE.test(text) && /\d{2}:\d{2}/.test(text);
 
   if (isUtc(clock)) {
     // A bare time from a "utc" device means its firmware is misconfigured; do not guess.
     const ms = zoned ? Date.parse(text) : NaN;
-    return plausible(ms, now) ? new Date(ms) : arrival();
+    return plausible(ms, now) ? ms : null;
   }
 
   if (zoned && !/z$/i.test(text)) {
     const ms = Date.parse(text); // explicit offset: an exact instant
-    return plausible(ms, now) ? new Date(toStored(ms, clock)) : arrival();
+    return plausible(ms, now) ? toStored(ms, clock) : null;
   }
   // Local digits, with or without the "Z" many modules append regardless.
   const ms = Date.parse(zoned ? text : `${text.replace(' ', 'T')}${text.length <= 10 ? 'T00:00:00' : ''}Z`);
-  return plausible(ms, now) ? new Date(ms) : arrival();
+  return plausible(ms, now) ? ms : null;
 }
 
 /** Rejects clocks that never synchronised (1970, 2000…) or that are far in the future. */

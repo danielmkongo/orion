@@ -5,6 +5,7 @@ import { ingestFromDevice } from '../services/ingest.service.js';
 import { commandService } from '../services/command.service.js';
 import { authenticateDevice, deviceKey, requirePermission } from '../middleware/auth.js';
 import { IngestLog } from '../models/IngestLog.js';
+import { shortenSamples } from '../services/wave.service.js';
 import { config } from '../config/index.js';
 import { clampInt, isFieldKey, isObjectId, maskKey } from '../lib/input.js';
 
@@ -21,6 +22,8 @@ async function logIngest(req: FastifyRequest, reply: FastifyReply) {
   const parsed = req.body && typeof req.body === 'object' ? { ...(req.body as Record<string, unknown>) } : null;
   if (parsed && typeof parsed.api_key === 'string') parsed.api_key = maskKey(parsed.api_key);
 
+  const shown = parsed && shortenSamples(parsed);
+
   await IngestLog.create({
     deviceId: device._id,
     orgId: device.orgId,
@@ -29,7 +32,7 @@ async function logIngest(req: FastifyRequest, reply: FastifyReply) {
     contentType: req.headers['content-type'] ?? null,
     contentLength: Number(req.headers['content-length']) || null,
     rawBody: raw ? hide(raw.length > LOG_BODY_LIMIT ? `${raw.slice(0, LOG_BODY_LIMIT)}…[truncated ${raw.length - LOG_BODY_LIMIT}B]` : raw) : null,
-    parsedBody: parsed,
+    parsedBody: shown,
     parseError: reply.statusCode === 400 && !parsed && raw ? 'Body parse failed (malformed JSON)' : null,
     responseError: null,
     ip: req.ip,
@@ -82,6 +85,15 @@ export async function telemetryRoutes(app: FastifyInstance) {
     const result = await telemetryService.timeseries(q.deviceId, req.user.orgId, fields, { from: q.from, to: q.to, points: q.points });
     if (!result) return reply.code(404).send({ error: 'Device not found' });
     return reply.send(result);
+  });
+
+  /** For analysis: every reading, and fast samples at full speed. */
+  app.get('/telemetry/raw', read, async (req, reply) => {
+    const q = req.query as any;
+    const fields = String(q.fields ?? '').split(',').map(s => s.trim()).filter(isFieldKey);
+    if (!isObjectId(q.deviceId) || !fields.length) return reply.code(400).send({ error: 'deviceId and fields required' });
+    const result = await telemetryService.raw(q.deviceId, req.user.orgId, fields, { from: q.from, to: q.to, max: q.max });
+    return result ? reply.send(result) : reply.code(404).send({ error: 'Device not found' });
   });
 
   app.get('/telemetry/extent', read, async (req, reply) => {

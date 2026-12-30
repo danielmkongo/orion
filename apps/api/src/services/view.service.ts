@@ -3,8 +3,24 @@ import { User } from '../models/User.js';
 import { hasUnsafeKeys, isFieldKey, isObjectId, str } from '../lib/input.js';
 
 const MAX_VIEWS = 200;
-const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 1e14 ? Math.round(v) : null);
+const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 1e14 ? v : null);
 const flag = (v: unknown) => v === true;
+
+/** The open analysis tools with their settings, corrected data types, and the person's own formulas. */
+function cleanAnalysis(raw: any): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const entries = (v: unknown, max: number) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v).filter(([k]) => k.length <= 160 && !/[.$\0]/.test(k)).slice(0, max) : []);
+  const setting = (v: unknown) => (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) ? v : str(v, 200));
+  const settings = (v: unknown) => Object.fromEntries(entries(v, 20).map(([k, x]) => [k, setting(x)]).filter(([, x]) => x !== undefined));
+  const items = (v: unknown, max: number) => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object').slice(0, max) : []);
+  return {
+    open: flag(raw.open), auto: flag(raw.auto),
+    tools: items(raw.tools, 12).flatMap((t: any) => (str(t.id, 40) ? [{ id: str(t.id, 40), params: settings(t.params) }] : [])),
+    kinds: settings(raw.kinds),
+    formulas: items(raw.formulas, 20).flatMap((f: any) => (isFieldKey(f.key) && str(f.expr, 500)
+      ? [{ key: f.key, label: str(f.label, 60) ?? f.key, unit: str(f.unit, 20) ?? '', expr: str(f.expr, 500) }] : [])),
+  };
+}
 
 /** Keeps only what a view may hold, so nothing else can be stored or handed to other people. */
 export function cleanState(raw: unknown): Record<string, unknown> | null {
@@ -17,10 +33,12 @@ export function cleanState(raw: unknown): Record<string, unknown> | null {
   }).slice(0, 8);
   const devices = list(s.devices, isObjectId, 8);
   if (!devices.length && !runs.length) return null;
+  const analysis = cleanAnalysis(s.analysis);
   const from = time(s.from), to = time(s.to), span = time(s.span);
   return {
     devices, fields: list(s.fields, isFieldKey, 40), runs, comparing: flag(s.comparing) && runs.length > 0,
     stacked: flag(s.stacked), normalize: flag(s.normalize), area: flag(s.area),
+    ...(analysis ? { analysis } : {}),
     // A live view keeps a length and always ends now; any other keeps its exact dates.
     ...(from && to && to > from ? { from, to } : { span: span ?? 86_400_000 }),
   };

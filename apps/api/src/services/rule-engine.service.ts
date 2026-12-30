@@ -51,6 +51,8 @@ export class RuleEngineService {
     fields: Record<string, unknown>,
     device: { name?: string; serialNumber?: string } & Record<string, unknown>,
     trigger: 'telemetry' | 'device_status' = 'telemetry',
+    /** Lowest and highest sample of each fast parameter: "above" looks at the highest, "below" at the lowest. */
+    ranges: Record<string, { min: number; max: number }> = {},
   ): Promise<void> {
     const rules = await Rule.find({
       orgId,
@@ -70,7 +72,8 @@ export class RuleEngineService {
 
       // Evaluate conditions
       const results = rule.conditions.map(c => {
-        const fieldValue = (fields as any)[c.field];
+        const range = ranges[c.field];
+        const fieldValue = range ? (/^gt/.test(c.operator) ? range.max : range.min) : (fields as any)[c.field];
         if (fieldValue === undefined) return false;
         return evalCondition(c.field, c.operator, c.value, fieldValue);
       });
@@ -82,7 +85,9 @@ export class RuleEngineService {
       if (!triggered) continue;
 
       const field = rule.conditions[0].field;
-      await this.fire(rule, orgId, deviceId, device, fields, { field, value: String((fields as any)[field] ?? '') });
+      const first = ranges[field];
+      const value = first ? (/^gt/.test(rule.conditions[0].operator) ? first.max : first.min) : (fields as any)[field];
+      await this.fire(rule, orgId, deviceId, device, fields, { field, value: String(value ?? '') });
     }
   }
 

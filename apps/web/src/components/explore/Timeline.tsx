@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { spreadLabels, useWidth, type ChartMarker } from '@/components/charts/LineChart';
-import { DAY, HOUR, MINUTE, formatDuration, formatMoment, formatTick, formatValue, niceTicks, silences, silenceWords, timeTicks } from '@/components/charts/time';
+import { DAY, HOUR, MINUTE, exactly, formatDuration, formatMoment, formatTick, formatValue, niceTicks, silences, silenceWords, timeTicks } from '@/components/charts/time';
 import { elapsed } from './runs';
 import { lastBefore, pickLevel, type Piece, type TileStore } from './tiles';
 import type { TimeView } from './view';
 
 export interface TimeLine {
   id: string; device: string; field: string; label: string; unit: string; color: string; dash?: string;
+  /** Sent as blocks of fast samples: the time between blocks is a pause, not a lost signal. */
+  fast?: boolean;
   /** In a comparison: the moment this run began, and how long it lasted. The axis then counts from zero. */
   start?: number; length?: number;
 }
 export interface TimeArea { from: number; to: number; label: string }
 
 const PAD = { top: 14, left: 52, right: 16 }, GAP = 16;
-const ELAPSED = [MINUTE, 5 * MINUTE, 15 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 90 * DAY];
+export const ELAPSED = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 30_000, MINUTE, 5 * MINUTE, 15 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 90 * DAY];
 
 /** The scrolling graph. Drawn on a canvas, so it keeps up with a finger while many lines are on screen. */
 export function Timeline({ lines, view, store, height, tz, normalize = false, area = false, markers = [], areas = [], front = null, select = false, onSelect, showXAxis = true, names = true, runs = false, label }: {
@@ -79,7 +81,7 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
       let a = Math.max(0, lastBefore(pts, o + from)), b = Math.min(pts.length - 1, lastBefore(pts, o + to) + 1);
       while (a <= b && pts[a][0] < begin) a++; while (b >= a && pts[b][0] > stop) b--;
       let lo = Infinity, hi = -Infinity;
-      for (let i = a; i <= b; i++) { const q = pts[i]; if (q[0] < o + from || q[0] > o + to) continue; lo = Math.min(lo, single ? q[2] : q[1]); hi = Math.max(hi, single ? q[3] : q[1]); }
+      for (let i = a; i <= b; i++) { const q = pts[i]; if (q[0] < o + from || q[0] > o + to) continue; lo = Math.min(lo, single || l.fast ? q[2] : q[1]); hi = Math.max(hi, single || l.fast ? q[3] : q[1]); }
       const segs: Array<[number, number]> = []; let open = a;
       for (let i = a + 1; i <= b; i++) if (pts[i][0] - pts[i - 1][0] > piece.quiet) { segs.push([open, i - 1]); open = i; }
       if (b >= a) segs.push([open, b]);
@@ -121,13 +123,13 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
       g.textAlign = 'left'; if (b - a > 50) g.fillText(r.label, a + 7, PAD.top + 9, b - a - 12);
     }
     /* time in which nothing arrived */
-    const last = Math.min(to, p.runs ? Math.max(...p.lines.map(l => l.length ?? 0)) : Date.now()), begin = p.runs ? Math.max(from, 0) : from;
+    const last = Math.min(to, p.runs ? Math.max(...p.lines.map(l => l.length ?? 0)) : Date.now()), begin = p.runs ? Math.max(from, 0) : from, word = p.lines.every(l => l.fast) ? 'samples' : 'signal';
     for (const q of silences(parts, begin, last)) {
       const a = Math.max(PAD.left, X(q.from)), b = Math.min(edge, X(q.to)); if (b <= a) continue;
       g.fillStyle = fg; g.globalAlpha = 0.04; g.fillRect(a, PAD.top, b - a, p.innerH); g.globalAlpha = 1;
-      const words = silenceWords(p.runs && q.open ? { from: q.from, to: q.to } : q, b - a, p.innerH, p.tz); if (!words) continue;
+      const words = silenceWords(p.runs && q.open ? { from: q.from, to: q.to } : q, b - a, p.innerH, p.tz, word); if (!words) continue;
       g.save(); g.translate((a + b) / 2, PAD.top + p.innerH / 2); if (words.upright) g.rotate(-Math.PI / 2);
-      g.fillStyle = dim; g.textAlign = 'center'; g.fillText(q.open === 'start' && !p.runs && q.to > view.min + MINUTE ? 'No signal' : words.text, 0, 0); g.restore();
+      g.fillStyle = dim; g.textAlign = 'center'; g.fillText(q.open === 'start' && !p.runs && q.to > view.min + Math.min(MINUTE, view.least) ? `No ${word}` : words.text, 0, 0); g.restore();
     }
     /* time that is still loading */
     const holes = parts.flatMap(x => x.piece.missing.map(([a, b]) => [Math.max(from, a - x.o), Math.min(to, b - x.o, x.l.length ?? Infinity)] as const)).filter(([a, b]) => b > a);
@@ -156,11 +158,14 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
       g.globalAlpha = !lead || ahead ? 1 : 0.16; g.strokeStyle = g.fillStyle = color;
       for (const [a, b] of x.segs) {
         if (a === b) { g.beginPath(); g.arc(X(x.pts[a][0] - x.o), Y(x.pts[a][1]), 3, 0, 7); g.fill(); continue; }
-        if (single || ahead) { // lowest to highest inside each point
-          const keep = g.globalAlpha; g.globalAlpha = 0.18; g.beginPath();
+        // The average of a wave is a flat line, so a fast sensor is drawn by its height until single samples fit on screen.
+        const wave = !!x.l.fast && x.pts[a][3] > x.pts[a][2];
+        if (single || ahead || wave) { // lowest to highest inside each point
+          const keep = g.globalAlpha; g.globalAlpha = wave ? keep * 0.6 : 0.18; g.beginPath();
           for (let i = a; i <= b; i++) g.lineTo(X(x.pts[i][0] - x.o), Y(x.pts[i][3])); for (let i = b; i >= a; i--) g.lineTo(X(x.pts[i][0] - x.o), Y(x.pts[i][2]));
           g.fill(); g.globalAlpha = keep;
         }
+        if (wave) continue;
         // Skipped points are chosen by their time, not their place on screen, so the shape holds still while it moves.
         g.beginPath(); for (let i = a; i <= b; i++) if (stride === 1 || i === a || i === b || Math.round(x.pts[i][0] / level) % stride === 0) g.lineTo(X(x.pts[i][0] - x.o), Y(x.pts[i][1]));
         g.lineWidth = ahead ? 3 : 2; g.lineJoin = light ? 'bevel' : 'round'; g.lineCap = light ? 'butt' : 'round'; g.setLineDash(x.l.dash && !light ? x.l.dash.split(' ').map(Number) : []); g.stroke(); g.setLineDash([]);
@@ -203,7 +208,7 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
     if (news && (c == null || m.drag || !(first || silent.length || p.markers.length))) setTip(null);
     else if (news && c != null) {
       const here = p.markers.filter(k => Math.abs(k.ts - c) <= span / 80).slice(0, 3).map(k => k.label);
-      if (silent.length) here.unshift(silent.length === parts.length ? 'No signal' : `No signal: ${silent.slice(0, 3).join(', ')}${silent.length > 3 ? ` and ${silent.length - 3} more` : ''}`);
+      if (silent.length) here.unshift(silent.length === parts.length ? `No ${word}` : `No ${word}: ${silent.slice(0, 3).join(', ')}${silent.length > 3 ? ` and ${silent.length - 3} more` : ''}`);
       const order = parts.map((x, i) => ({ x, r: read[i] })).filter(o => o.r).sort((a, b) => a.r!.y - b.r!.y);
       const shown = lead && order.length > 8 ? [...order.filter(o => o.x.l.id === lead), ...order.filter(o => o.x.l.id !== lead)].slice(0, 8) : order;
       setTip(order.length || here.length ? { t: first ? first.q[0] - parts[read.indexOf(first)].o : c, x: first ? first.x : X(c), note: here.join('. '), rows: shown.map(({ x, r }) => ({ line: x.l, v: r!.q[1], lo: r!.q[2], hi: r!.q[3], range: x.hi - x.lo, at: r!.q[0] })) } : null);
@@ -294,7 +299,7 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
         onDoubleClick={e => { const t = timeAt(e.clientX), span = view.span / 2, share = (t - view.from) / view.span; view.go(t - share * span, t + (1 - share) * span); }} onKeyDown={keys} />
       {tip && (
         <div className="chart-tip" style={leftSide ? { right: width - tip.x + 14 } : { left: tip.x + 14 }}>
-          <div className="chart-tip-time">{runs ? `${elapsed(tip.t)}${Math.abs(tip.t) < 60_000 ? '' : ' into the run'}` : formatMoment(tip.t, tz, view.span < 6 * HOUR)}</div>
+          <div className="chart-tip-time">{runs ? `${elapsed(tip.t)}${Math.abs(tip.t) < 1e-6 ? '' : ' into the run'}` : formatMoment(tip.t, tz, exactly(view.span))}</div>
           {tip.rows.map(r => (
             <div key={r.line.id} className={`chart-tip-row ${s.current.near === r.line.id ? 'is-front' : ''}`}>
               <span className="chart-key" style={{ background: r.line.color }} />

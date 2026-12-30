@@ -28,6 +28,7 @@ export interface IDevice extends Document {
   hardwareVersion?: string;
   lastSeenAt?: Date;
   lastDataAt?: Date;
+  waves?: Record<string, number>;
   firstSeenAt?: Date;
   /** IANA timezone the device reports timestamps in (used only when timestampFormat === 'wallclock'). */
   timezone?: string;
@@ -87,6 +88,8 @@ const DeviceSchema = new Schema<IDevice>(
     hardwareVersion: String,
     lastSeenAt: Date,
     lastDataAt: Date,
+    /** Parameters sent as blocks of fast samples, with their speed in samples per second. */
+    waves: { type: Schema.Types.Mixed },
     firstSeenAt: Date,
     timezone: { type: String, default: 'Africa/Nairobi' },
     timestampFormat: { type: String, enum: ['wallclock', 'utc'], default: 'wallclock' },

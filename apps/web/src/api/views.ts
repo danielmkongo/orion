@@ -1,12 +1,24 @@
 import apiClient from './client';
+import type { Setting } from '@/lib/analysis/types';
 import type { Run } from '@/components/explore/runs';
 
+/** The tools open under the graph, with their settings, what people said the parameters are, and their own formulas. */
+export interface Analysis {
+  open: boolean;
+  /** Orion picks the tools that suit the data, until someone picks their own. */
+  auto: boolean;
+  tools: Array<{ id: string; params: Record<string, Setting> }>;
+  /** `device:key` → kind. */
+  kinds: Record<string, string>;
+  formulas: Array<{ key: string; label: string; unit: string; expr: string }>;
+}
 /** What Explore shows. It names devices and times only; the readings are always fetched for whoever opens it. */
 export interface ExploreState {
   devices: string[]; fields: string[]; runs: Run[]; comparing: boolean;
   stacked: boolean; normalize: boolean; area: boolean;
   /** A fixed period, or the length of a view that always ends now. */
   from?: number; to?: number; span?: number;
+  analysis?: Analysis;
 }
 export interface SavedView { id: string; name: string; shared: boolean; mine: boolean; owner: string; state: ExploreState; updatedAt: string }
 

@@ -6,6 +6,7 @@ import { config } from '../config/index.js';
 import { Organization } from '../models/Organization.js';
 import { User } from '../models/User.js';
 import { Device } from '../models/Device.js';
+import { Wave } from '../models/Wave.js';
 import { Telemetry } from '../models/Telemetry.js';
 import { Dashboard } from '../models/Dashboard.js';
 import { Alert } from '../models/Alert.js';
@@ -122,6 +123,7 @@ async function seed() {
     User.deleteMany({}),
     Device.deleteMany({}),
     Telemetry.deleteMany({}),
+    Wave.deleteMany({}),
     Dashboard.deleteMany({}),
     Alert.deleteMany({}),
     Rule.deleteMany({}),

@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore, type PointerEvent } from 'reac
 import { useQuery } from '@tanstack/react-query';
 import { telemetryApi } from '@/api/telemetry';
 import { useWidth } from '@/components/charts/LineChart';
-import { DAY, dtf, formatDuration, formatMoment } from '@/components/charts/time';
+import { DAY, dtf, exactly, formatDuration, formatMoment } from '@/components/charts/time';
 import type { TimeLine } from './Timeline';
 import type { TileStore } from './tiles';
 import type { TimeView } from './view';
@@ -12,7 +12,7 @@ export function Showing({ view, tz }: { view: TimeView; tz: string }) {
   const text = useRef<HTMLElement>(null), length = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const write = () => {
-      if (text.current) text.current.textContent = `${formatMoment(view.from, tz)} to ${view.live ? 'now' : formatMoment(view.to, tz)}`;
+      if (text.current) text.current.textContent = `${formatMoment(view.from, tz, exactly(view.span))} to ${view.live ? 'now' : formatMoment(view.to, tz, exactly(view.span))}`;
       if (length.current) length.current.textContent = formatDuration(view.span);
     };
     write(); return view.subscribe(write);

@@ -12,11 +12,15 @@ const loose = (key: string) => key.toLowerCase().replace(/[_\-\s]/g, '');
 export function deviceFields(device: any, latest: Record<string, unknown> = {}): FieldInfo[] {
   const schema: any[] = device?.meta?.dataSchema?.fields ?? [];
   const describe = (key: string): FieldInfo => {
+    // Orion keeps the strength and the peak of every block of fast samples as readings of their own.
+    const kept = /^(.+)_(rms|peak)$/.exec(key), of = kept && device?.waves?.[kept[1]] ? describe(kept[1]) : null;
+    if (of && !schema.some(x => x.key === key)) return { key, label: `${of.label} ${kept![2] === 'rms' ? 'RMS' : 'peak'}`, unit: of.unit };
     const f = schema.find(x => x.key === key) ?? schema.find(x => loose(x.key ?? '') === loose(key));
     const label = f?.label?.trim();
     return { key, label: label && label !== f.key ? label : pretty(key), unit: (f?.unit ?? '').trim(), color: f?.chartColor || undefined };
   };
   const sent = Object.entries(latest).filter(([, v]) => typeof v === 'number' || typeof v === 'boolean').map(([k]) => k);
+  for (const k of Object.keys(device?.waves ?? {})) if (!sent.includes(k)) sent.push(k);
   const planned = schema
     .filter(f => f.key && (!f.type || f.type === 'number' || f.type === 'boolean') && !sent.some(k => loose(k) === loose(f.key)))
     .map(f => f.key as string);

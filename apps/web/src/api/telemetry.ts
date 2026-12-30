@@ -13,7 +13,19 @@ export interface Timeseries {
   stats: Record<string, { min: number; max: number; avg: number; count: number; last: number | null }>;
 }
 
+/** Everything an analysis works from: every reading, and fast samples in packed blocks. */
+export interface RawData {
+  from: number; to: number; total: number;
+  /** Not 0 when there were too many readings to carry one by one; each value is then the average of a group. */
+  bucketMs: number;
+  readings: Record<string, { t: number[]; v: number[]; lo?: number[]; hi?: number[] }>;
+  waves: Record<string, { blocks: Array<{ t0: number; rate: number; n: number; b64: string }>; used: number; total: number }>;
+}
+
 export const telemetryApi = {
+  raw: (deviceId: string, fields: string[], from: number, to: number, max?: number, signal?: AbortSignal) =>
+    apiClient.get<RawData>('/telemetry/raw', { params: { deviceId, fields: fields.join(','), from, to, max }, timeout: 120_000, signal }).then(r => r.data),
+
   latest: (deviceId: string) =>
     apiClient.get(`/telemetry/latest`, { params: { deviceId } }).then(r => r.data),
 
@@ -25,12 +37,12 @@ export const telemetryApi = {
   /** The chart endpoint: the whole window, any number of fields, real timestamps. */
   timeseries: (deviceId: string, fields: string[], from: number, to: number, points = 400, wait: { timeout?: number; signal?: AbortSignal } = {}) =>
     apiClient.get<Timeseries>('/telemetry/timeseries', {
-      params: { deviceId, fields: fields.join(','), from: Math.round(from), to: Math.round(to), points }, timeout: 120_000, ...wait,
+      params: { deviceId, fields: fields.join(','), from, to, points }, timeout: 120_000, ...wait,
     }).then(r => r.data),
 
   /** Where the readings of a device begin and end, and the nearest ones around a moment. */
   extent: (deviceId: string, around?: number) =>
-    apiClient.get<{ first: number | null; last: number | null; before: number | null; after: number | null }>('/telemetry/extent', { params: { deviceId, around: around && Math.round(around) } }).then(r => r.data),
+    apiClient.get<{ first: number | null; last: number | null; before: number | null; after: number | null; step?: number | null; waves?: Record<string, number> }>('/telemetry/extent', { params: { deviceId, around: around && Math.round(around) } }).then(r => r.data),
 
   query: (params: { deviceId?: string; from?: string; to?: string; limit?: number }) =>
     apiClient.get('/telemetry', { params }).then(r => r.data),

@@ -6,6 +6,7 @@ import { ruleEngineService } from './rule-engine.service.js';
 import { realtimeService } from './realtime.service.js';
 import { toReal, toStored, type DeviceClock } from '../lib/device-time.js';
 import { clampInt, isFieldKey, isObjectId } from '../lib/input.js';
+import { real, waveService } from './wave.service.js';
 
 const LAT_KEYS = new Set(['lat', 'latitude', 'Lat', 'Latitude']);
 const LNG_KEYS = new Set(['lng', 'lon', 'long', 'longitude', 'Lng', 'Lon', 'Long', 'Longitude']);
@@ -46,6 +47,7 @@ export function extractLocation(fields: Record<string, unknown>): {
 
 /** Bucket widths that line up with how people read a clock. */
 const BUCKETS_MS = [
+  1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5,
   1, 2, 5, 10, 15, 30,
   60, 120, 300, 600, 900, 1800,
   3600, 7200, 10_800, 21_600, 43_200, 86_400, 7 * 86_400,
@@ -85,7 +87,7 @@ function numeric(value: unknown): number | null {
 
 function parseTime(value: unknown, fallback: number): number {
   if (value === undefined || value === null || value === '') return fallback;
-  const ms = typeof value === 'number' ? value : /^\d{12,}$/.test(String(value)) ? Number(value) : Date.parse(String(value));
+  const ms = typeof value === 'number' ? value : /^\d{12,}(\.\d+)?$/.test(String(value)) ? Number(value) : Date.parse(String(value));
   return Number.isFinite(ms) ? ms : fallback;
 }
 
@@ -100,7 +102,7 @@ export function normaliseRange(from: unknown, to: unknown, defaultMs = 86_400_00
 
 export class TelemetryService {
   /** Returns the position this reading replaced; null when there was none or this one is older. */
-  async ingest(deviceId: string, orgId: string, point: TelemetryPoint): Promise<{ lat: number; lng: number } | null> {
+  async ingest(deviceId: string, orgId: string, point: TelemetryPoint, ranges: Record<string, { min: number; max: number }> = {}): Promise<{ lat: number; lng: number } | null> {
     const timestamp = new Date(point.timestamp);
     await Telemetry.create({ deviceId, orgId, timestamp, fields: point.fields, location: point.location, meta: point.meta ?? {} });
 
@@ -132,14 +134,14 @@ export class TelemetryService {
       ruleEngineService.evaluate(orgId, deviceId, { status: 'online' }, before, 'device_status')
         .catch(err => console.error('[rule-engine] evaluation failed:', err.message));
     }
-    ruleEngineService.evaluate(orgId, deviceId, point.fields, before)
+    ruleEngineService.evaluate(orgId, deviceId, point.fields, before, 'telemetry', ranges)
       .catch(err => console.error('[rule-engine] evaluation failed:', err.message));
     return previous;
   }
 
-  private async clock(deviceId: string, orgId: string): Promise<(DeviceClock & { lastDataAt?: Date }) | null> {
+  private async clock(deviceId: string, orgId: string): Promise<(DeviceClock & { lastDataAt?: Date; waves?: Record<string, number> }) | null> {
     if (!isObjectId(deviceId)) return null;
-    return Device.findOne({ _id: deviceId, orgId }).select('timezone timestampFormat clockOffsetMin lastDataAt').lean() as any;
+    return Device.findOne({ _id: deviceId, orgId }).select('timezone timestampFormat clockOffsetMin lastDataAt waves').lean() as any;
   }
 
   /** When a device's readings begin and end, and the nearest ones around a moment, so a reader never scrolls into nothing. */
@@ -156,7 +158,17 @@ export class TelemetryService {
     const [first, last, before, after] = await Promise.all([
       find({}, 1), find({}, -1), at ? find({ $lte: at < latest ? at : latest }, -1) : null, at ? find({ $gte: at }, 1) : null,
     ]);
-    return { first, last, before, after };
+    const recent = await Telemetry.find({ ...own, timestamp: { $lte: latest } }).sort({ timestamp: -1 }).limit(30).select('timestamp -_id').lean() as any[];
+    const gaps = recent.slice(1).map((d, i) => +recent[i].timestamp - +d.timestamp).filter(g => g > 0).sort((a, b) => a - b);
+    const rates = Object.values(device.waves ?? {});
+    // The usual time between readings, and between samples of the fastest parameter.
+    const step = Math.min(gaps[gaps.length >> 1] ?? Infinity, rates.length ? 1000 / Math.max(...rates) : Infinity);
+    const wave = rates.length ? await waveService.edge(deviceId, orgId, {}, 1) : null;
+    const waveStart = wave ? real(wave.t0, device) : null;
+    return {
+      first: waveStart !== null && (first === null || waveStart < first) ? waveStart : first,
+      last, before, after, step: Number.isFinite(step) ? step : null, waves: device.waves ?? {},
+    };
   }
 
   /**
@@ -185,60 +197,24 @@ export class TelemetryService {
     };
     if (!keys.length) return result;
 
-    const [total, lastDocs] = await Promise.all([
+    const waved = keys.filter(k => device.waves?.[k]);
+    const stored = { from: toStored(Math.floor(from), device) + from % 1, to: toStored(Math.floor(to), device) + to % 1 + (isLive ? FUTURE_SLACK_MS : 0) };
+    const [total, samples, lastDocs] = await Promise.all([
       Telemetry.countDocuments(match).limit(points + 1),
+      waved.length ? waveService.count(deviceId, orgId, waved, stored.from, stored.to) : 0,
       Promise.all(keys.map(k => Telemetry.findOne({ ...match, [`fields.${k}`]: { $exists: true, $ne: null } })
         .sort({ timestamp: -1 }).select({ [`fields.${k}`]: 1 }).lean())),
     ]);
-    if (!total) return result;
+    if (!total && !samples) return result;
 
-    if (total <= points) {
-      const docs = await Telemetry.find(match).sort({ timestamp: 1 })
-        .select({ timestamp: 1, ...Object.fromEntries(keys.map(k => [`fields.${k}`, 1])) }).lean() as any[];
-      for (const doc of docs) {
-        const t = toReal(+doc.timestamp, device);
-        for (const k of keys) {
-          const v = numeric(doc.fields?.[k]);
-          if (v !== null) result.series[k].push([t, v, v, v, 1]);
-        }
-      }
-    } else {
-      const bucketMs = pickBucket(to - from, points);
-      result.bucketMs = bucketMs;
-      const project: Record<string, unknown> = { t: { $toLong: '$timestamp' } };
-      const group: Record<string, unknown> = {
-        _id: { $subtract: ['$t', { $mod: ['$t', bucketMs] }] },
-        t: { $avg: '$t' },
-      };
-      keys.forEach((k, i) => {
-        const path = `$fields.${k}`;
-        project[`f${i}`] = {
-          $switch: {
-            branches: [
-              { case: { $isNumber: path }, then: path },
-              { case: { $eq: [path, true] }, then: 1 },
-              { case: { $eq: [path, false] }, then: 0 },
-            ],
-            default: null,
-          },
-        };
-        group[`a${i}`] = { $avg: `$f${i}` };
-        group[`l${i}`] = { $min: `$f${i}` };
-        group[`h${i}`] = { $max: `$f${i}` };
-        group[`n${i}`] = { $sum: { $cond: [{ $isNumber: `$f${i}` }, 1, 0] } };
-      });
-      const rows = await Telemetry.aggregate([
-        { $match: match },
-        { $project: project },
-        { $group: group as any },
-        { $sort: { _id: 1 } },
-      ]).allowDiskUse(true);
-      for (const row of rows) {
-        const t = Math.round(toReal(Math.round(row.t), device));
-        keys.forEach((k, i) => {
-          if (row[`n${i}`]) result.series[k].push([t, row[`a${i}`], row[`l${i}`], row[`h${i}`], row[`n${i}`]]);
-        });
-      }
+    const bucketMs = total <= points && samples <= points ? 0 : pickBucket(to - from, points);
+    result.bucketMs = bucketMs;
+    if (total) result.series = await this.grouped(match, keys, bucketMs, device);
+    const waves = samples ? await waveService.series(deviceId, orgId, waved, stored.from, stored.to, bucketMs, device) : {};
+    for (const k of waved) {
+      const more = waves[k]?.series ?? [];
+      // A parameter that used to be sent one by one keeps those readings too.
+      if (more.length) result.series[k] = result.series[k].length ? [...result.series[k], ...more].sort((a, b) => a[0] - b[0]) : more;
     }
 
     keys.forEach((k, i) => {
@@ -251,9 +227,82 @@ export class TelemetryService {
         sum += avg * n;
         count += n;
       }
-      result.stats[k] = { min, max, avg: sum / count, count, last: numeric((lastDocs[i] as any)?.fields?.[k]) };
+      result.stats[k] = { min, max, avg: sum / count, count, last: waves[k]?.last ?? numeric((lastDocs[i] as any)?.fields?.[k]) };
     });
     return result;
+  }
+
+  /** Readings one by one (bucketMs 0) or grouped, in real time. */
+  private async grouped(match: Record<string, unknown>, keys: string[], bucketMs: number, device: DeviceClock): Promise<Record<string, SeriesPoint[]>> {
+    const out: Record<string, SeriesPoint[]> = Object.fromEntries(keys.map(k => [k, []]));
+    if (!bucketMs) {
+      const docs = await Telemetry.find(match).sort({ timestamp: 1 })
+        .select({ timestamp: 1, ...Object.fromEntries(keys.map(k => [`fields.${k}`, 1])) }).lean() as any[];
+      for (const doc of docs) {
+        const t = toReal(+doc.timestamp, device);
+        for (const k of keys) {
+          const v = numeric(doc.fields?.[k]);
+          if (v !== null) out[k].push([t, v, v, v, 1]);
+        }
+      }
+      return out;
+    }
+    const project: Record<string, unknown> = { t: { $toLong: '$timestamp' } };
+    const group: Record<string, unknown> = { _id: { $floor: { $divide: ['$t', bucketMs] } }, t: { $avg: '$t' } };
+    keys.forEach((k, i) => {
+      const path = `$fields.${k}`;
+      project[`f${i}`] = {
+        $switch: {
+          branches: [
+            { case: { $isNumber: path }, then: path },
+            { case: { $eq: [path, true] }, then: 1 },
+            { case: { $eq: [path, false] }, then: 0 },
+          ],
+          default: null,
+        },
+      };
+      group[`a${i}`] = { $avg: `$f${i}` };
+      group[`l${i}`] = { $min: `$f${i}` };
+      group[`h${i}`] = { $max: `$f${i}` };
+      group[`n${i}`] = { $sum: { $cond: [{ $isNumber: `$f${i}` }, 1, 0] } };
+    });
+    const rows = await Telemetry.aggregate([{ $match: match }, { $project: project }, { $group: group as any }, { $sort: { _id: 1 } }]).allowDiskUse(true);
+    for (const row of rows) {
+      const t = Math.round(toReal(Math.round(row.t), device));
+      keys.forEach((k, i) => { if (row[`n${i}`]) out[k].push([t, row[`a${i}`], row[`l${i}`], row[`h${i}`], row[`n${i}`]]); });
+    }
+    return out;
+  }
+
+  /**
+   * Everything an analysis needs: each reading as it was received, and fast samples in packed blocks.
+   * Only when a period holds more than a browser can work through are readings grouped, and the answer says so.
+   */
+  async raw(deviceId: string, orgId: string, fields: string[], opts: { from?: unknown; to?: unknown; max?: unknown }) {
+    const device = await this.clock(deviceId, orgId);
+    if (!device) return null;
+    const keys = [...new Set(fields.filter(isFieldKey))].slice(0, MAX_FIELDS);
+    const { from, to } = normaliseRange(opts.from, opts.to);
+    const slack = Date.now() - to < 60_000 ? FUTURE_SLACK_MS : 0;
+    const waved = keys.filter(k => device.waves?.[k]);
+    const match = { deviceId: new Types.ObjectId(deviceId), orgId: new Types.ObjectId(orgId), timestamp: { $gte: new Date(toStored(from, device)), $lte: new Date(toStored(to, device) + slack) } };
+    const max = Math.min(clampInt(opts.max, 262_144, 256, 1_048_576), Math.floor(2_097_152 / Math.max(1, waved.length)));
+    const most = Math.min(200_000, Math.floor(1_500_000 / Math.max(1, keys.length)));
+    const total = keys.length ? await Telemetry.countDocuments(match) : 0;
+    const bucketMs = total > most ? pickBucket(to - from, Math.min(20_000, Math.floor(most / 3))) : 0;
+    const series = total ? await this.grouped(match, keys, bucketMs, device) : {};
+    const readings: Record<string, { t: number[]; v: number[]; lo?: number[]; hi?: number[] }> = {};
+    for (const k of keys) {
+      const s = series[k];
+      if (s?.length) readings[k] = { t: s.map(p => p[0]), v: s.map(p => p[1]), ...(bucketMs ? { lo: s.map(p => p[2]), hi: s.map(p => p[3]) } : {}) };
+    }
+    const waves: Record<string, Awaited<ReturnType<typeof waveService.samples>>> = {};
+    const a = toStored(Math.floor(from), device) + from % 1, b = toStored(Math.floor(to), device) + to % 1 + slack;
+    for (const k of waved) {
+      const w = await waveService.samples(deviceId, orgId, k, a, b, max, device);
+      if (w.used) waves[k] = w;
+    }
+    return { from, to, total, bucketMs, readings, waves };
   }
 
   /**
@@ -303,7 +352,14 @@ export class TelemetryService {
 
   async getLatest(deviceId: string, orgId: string) {
     if (!isObjectId(deviceId)) return null;
-    return Telemetry.findOne({ deviceId, orgId }).sort({ timestamp: -1 }).lean();
+    const [latest, device] = await Promise.all([
+      Telemetry.findOne({ deviceId, orgId }).sort({ timestamp: -1 }).lean() as Promise<any>,
+      this.clock(deviceId, orgId),
+    ]);
+    const keys = Object.keys(device?.waves ?? {}).filter(isFieldKey);
+    if (!latest || !keys.length) return latest;
+    const newest = await waveService.newest(deviceId, orgId, keys);
+    return { ...latest, fields: { ...newest, ...latest.fields }, waves: device!.waves };
   }
 
   /** Track of a device, oldest first. Long tracks are thinned evenly rather than cut off. */
@@ -332,7 +388,7 @@ export class TelemetryService {
       { deviceId, orgId, [`fields.${oldKey}`]: { $exists: true } },
       { $rename: { [`fields.${oldKey}`]: `fields.${newKey}` } },
     );
-    return result.modifiedCount ?? 0;
+    return (result.modifiedCount ?? 0) + await waveService.rename(deviceId, orgId, oldKey, newKey);
   }
 }
 

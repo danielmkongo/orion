@@ -1,7 +1,5 @@
 import { DAY, MINUTE } from '@/components/charts/time';
 
-const LEAST = 2 * MINUTE;
-
 /**
  * The stretch of time on screen, shared by every graph on the page. It lives outside React, because scrolling
  * changes it sixty times a second; React hears about it once it comes to rest.
@@ -11,6 +9,8 @@ export class TimeView {
   min = -Infinity;
   max: () => number;
   cursor: number | null = null;
+  /** The closest zoom: about twenty readings of the fastest sensor. */
+  least = 2 * MINUTE;
   /** Following the present: the window moves along with the clock. */
   live = false;
   private listeners = new Set<() => void>();
@@ -27,8 +27,9 @@ export class TimeView {
   /** Move to a window, kept within reach of the readings. */
   set(from: number, to: number) {
     const max = this.max(), whole = Number.isFinite(this.min) ? Math.max((max - this.min) * 1.3, DAY) : Infinity;
-    const span = Math.min(Math.max(to - from, LEAST), whole);
-    if (span !== to - from) { const mid = (from + to) / 2; from = mid - span / 2; to = mid + span / 2; }
+    const span = Math.min(Math.max(to - from, this.least), whole);
+    if (span < to - from && to >= max - span * 0.005) from = to - span; // more than there is: keep the end where it is
+    else if (span !== to - from) { const mid = (from + to) / 2; from = mid - span / 2; to = mid + span / 2; }
     if (to > max + span * 0.02) { to = max + span * 0.02; from = to - span; }
     const floor = this.min - span * 0.25;
     if (from < floor && to - from < whole) { from = floor; to = from + span; if (to > max + span * 0.02) { to = max + span * 0.02; from = to - span; } }
@@ -40,7 +41,7 @@ export class TimeView {
   pan(by: number) { this.set(this.from + by, this.to + by); }
   /** Larger than 1 shows more time. `at` stays where it is on the screen. */
   zoom(factor: number, at = this.live ? this.to : (this.from + this.to) / 2) {
-    const span = Math.max(LEAST, this.span * factor), share = (at - this.from) / this.span;
+    const span = Math.max(this.least, this.span * factor), share = (at - this.from) / this.span;
     this.set(at - share * span, at + (1 - share) * span);
   }
   /** Glide to a window. */

@@ -126,7 +126,7 @@ async function bootstrap() {
     if (path === '/ws') deviceUpgrades.emit('upgrade', req, socket, head);
     else if (!path?.startsWith('/socket.io')) socket.destroy();
   });
-  await app.register(websocketPlugin, { options: { maxPayload: 64 * 1024, server: deviceUpgrades } });
+  await app.register(websocketPlugin, { options: { maxPayload: 2 * 1024 * 1024, server: deviceUpgrades } });
 
   // Device-facing WebSocket at /ws?apiKey=…
   await registerDeviceWs(app);

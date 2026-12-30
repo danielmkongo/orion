@@ -1,8 +1,9 @@
 import type { SeriesPoint, Timeseries } from '@/api/telemetry';
-import { DAY, HOUR, MINUTE } from '@/components/charts/time';
+import { DAY, HOUR, MINUTE, quietAfter } from '@/components/charts/time';
 
 /** Size of one point at each zoom level. The same steps the server groups by, so every piece lines up. */
-export const LEVELS = [10_000, 30_000, MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 7 * DAY];
+export const LEVELS = [
+  0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 30_000, MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 7 * DAY];
 /** Points in one piece. A window needs one or two, and a scroll needs the next one. */
 export const TILE_POINTS = 500;
 const KEEP = 600, AT_ONCE = 5;
@@ -77,7 +78,7 @@ export class TileStore {
       const size = tileSpan(t.level), from = t.index * size;
       t.stale = false; this.busy++; fields.forEach(f => t.flying.add(f));
       if (this.busy === 1) this.listeners.forEach(f => f()); // loading has begun; nothing new to draw yet
-      this.fetch(t.device, fields, from, Math.min(from + size - 1, this.now()), TILE_POINTS)
+      this.fetch(t.device, fields, from, Math.min(from + size - Math.min(0.001, t.level / 2), this.now()), TILE_POINTS)
         .then(r => { for (const f of fields) t.data.set(f, r.series[f] ?? []); t.retryAt = 0; })
         .catch(() => { t.retryAt = this.now() + 5000; for (const f of fields) if (!t.data.has(f)) t.asked.delete(f); setTimeout(() => this.changed(), 5100); })
         .finally(() => { this.busy--; fields.forEach(f => t.flying.delete(f)); this.trim(); this.changed(); this.flush(); });
@@ -113,7 +114,7 @@ export class TileStore {
     }
     const steps: number[] = []; for (let i = 1; i < out.length; i++) steps.push(out[i][0] - out[i - 1][0]);
     const usual = steps.sort((a, b) => a - b)[steps.length >> 1] ?? 0;
-    const piece = { points: out, quiet: Math.max(usual * 4, widest * 2.5, 2 * MINUTE), missing, failed };
+    const piece = { points: out, quiet: quietAfter(usual, widest), missing, failed };
     if (this.read.size > 400) this.read.clear();
     this.read.set(key, { version: this.version, piece });
     return piece;

@@ -78,6 +78,8 @@ export async function deviceRoutes(app: FastifyInstance) {
     if (!device) return reply.code(404).send({ error: 'Device not found' });
     const { Telemetry } = await import('../models/Telemetry.js');
     const result = await Telemetry.deleteMany({ deviceId: id, orgId: req.user.orgId });
-    return reply.send({ ok: true, deleted: result.deletedCount });
+    const { waveService } = await import('../services/wave.service.js');
+    const blocks = await waveService.clear(id, req.user.orgId);
+    return reply.send({ ok: true, deleted: result.deletedCount + blocks });
   });
 }

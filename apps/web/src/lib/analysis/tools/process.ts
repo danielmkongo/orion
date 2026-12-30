@@ -1,0 +1,24 @@
+import { fitLine, mean, rolling, stretches, t975 } from '../core';
+import { is } from '../kinds';
+import { best, no, ok, type Tool } from '../types';
+import { dur, need, num, per, round, spanOf, val, when } from './common';
+
+export const process: Tool[] = [
+  {
+    id: 'target', name: 'Time to target', group: 'Process', takes: 'one', words: 'drying rate heating cooling charging filling batch setpoint moisture',
+    line: 'How fast something moves to its target, when it got there, or when it will.', when: 'For drying, heating, cooling, filling and charging. Mark the batch in the graph first.',
+    method: 'The target counts as reached when the smoothed value passes it and stays for a while. If it has not, the last quarter of the period is carried on as a straight line and as a slowing curve; the truth usually lies between.',
+    params: x => [num('target', 'Target', NaN, { unit: x?.unit, hint: 'The value you want to reach' })],
+    fit: x => (is(x, 'state', 'counter') ? no('Needs a value that moves towards a target') : x.fast ? no(`Needs slow readings. Use ${x.label} RMS`) : is(x, 'humidity', 'temperature', 'level', 'pressure') ? best(6, is(x, 'humidity') ? 'gives the drying rate and the time to dry' : 'says when the target is reached') : ok('')),
+    run: ({ x, num: n, tz }) => {
+      need(x, 12); const T = n('target', NaN), y = rolling(x.t, x.v, x.step * 2.5, 'median', stretches(x)), N = y.length, a = mean(y.subarray(0, Math.max(3, Math.floor(N / 50)))), b = mean(y.subarray(N - Math.max(3, Math.floor(N / 50)))), span = spanOf(x), p = per(x.step), u = `${x.unit ? `${x.unit} ` : ''}per ${p.name === 'h' ? 'hour' : p.name === 'min' ? 'minute' : 'second'}`;
+      const third = [0, 1, 2].map(k => { const i = Math.floor((k * N) / 3), j = Math.floor(((k + 1) * N) / 3); return fitLine(x.t.subarray(i, j), x.v.subarray(i, j)).slope * p.ms; }), charts = [{ type: 'line' as const, title: `${x.label} on the way to its target`, x: { label: 'Time', kind: 'time' as const }, y: { label: x.label, unit: x.unit }, traces: [{ name: 'Readings', x: x.t, y: x.v, faint: true }, { name: 'Smoothed', x: x.t, y }], levels: Number.isFinite(T) ? [{ y: T, label: `Target ${val(T, x.unit)}`, tone: 'good' as const }] : [], marks: [] as Array<{ x: number; label: string; tone: 'good' }> }], rates = [{ label: 'First third', value: round(third[0], 4), unit: u }, { label: 'Middle third', value: round(third[1], 4), unit: u }, { label: 'Last third', value: round(third[2], 4), unit: u }];
+      const whole = `${x.label} went from ${val(a, x.unit)} to ${val(b, x.unit)} in ${dur(span)}`; if (!Number.isFinite(T)) return { answer: `${whole}. Type a target to see when it is reached.`, figures: rates, charts }; const dir = Math.sign(T - a); if (!dir) return { answer: `It started at the target already.`, figures: rates, charts };
+      let hit = -1; for (let i = 0; i < N && hit < 0; i++) if ((y[i] - T) * dir >= 0) { let stay = true; for (let j = i; j < N && x.t[j] - x.t[i] <= Math.max(3 * x.step, span / 50); j++) if ((y[j] - T) * dir < -Math.abs(T - a) * 0.02) stay = false; if (stay) hit = i; }
+      if (hit >= 0) { charts[0].marks = [{ x: x.t[hit], label: 'Reached', tone: 'good' }]; const took = x.t[hit] - x.t[0]; return { answer: `The target was reached ${when(x.t[hit], tz, span)}, after ${dur(took)}.`, figures: [{ label: 'Took', value: took, kind: 'duration', tone: 'good' }, { label: 'Average rate', value: took ? round(((T - a) / took) * p.ms, 4) : null, unit: u }, ...rates], charts }; }
+      const i0 = Math.floor(N * 0.75), f = fitLine(x.t.subarray(i0), x.v.subarray(i0)), sure = Math.abs(f.slope) > t975(f.neff - 2) * f.se && Math.sign(f.slope) === dir; if (!sure) return { answer: `${whole}, and is no longer moving clearly towards ${val(T, x.unit)}. At this pace it will not get there.`, figures: rates, charts };
+      const line = (T - b) / f.slope, mid = Math.floor((i0 + N) / 2), s1 = Math.abs(fitLine(x.t.subarray(i0, mid), x.v.subarray(i0, mid)).slope), s2 = Math.abs(fitLine(x.t.subarray(mid), x.v.subarray(mid)).slope), tau = s2 < s1 * 0.97 ? (x.t[N - 1] - x.t[i0]) / 2 / Math.log(s1 / s2) : Infinity, rest = Math.abs(T - b) / (s2 * tau), curve = tau === Infinity ? line : rest < 1 ? -tau * Math.log(1 - rest) : Infinity, last = x.t[N - 1];
+      return { answer: `${val(Math.abs(T - b), x.unit)} to go. At the present pace that takes ${dur(line)}${curve === Infinity ? ', but it is slowing down so much that it may stop short of the target' : curve > line * 1.1 ? `, or ${dur(curve)} if it keeps slowing down as it does now` : ''}.`, figures: [{ label: 'At this pace', value: last + line, kind: 'time' }, { label: 'If it keeps slowing', value: curve === Infinity ? null : last + curve, kind: 'time' }, { label: 'Rate now', value: round(f.slope * p.ms, 4), unit: u }, ...rates], charts, notes: line > span * 2 ? ['This is far ahead compared with the readings so far, so take it as a rough idea.'] : [] };
+    },
+  },
+];
