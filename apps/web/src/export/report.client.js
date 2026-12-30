@@ -41,22 +41,31 @@
 
   // The normal time between readings. Pairs, bursts and late readings are the pace of a sensor, not silence.
   const pace = a => { const s = [...a].sort((x, y) => x - y), mid = s[s.length >> 1] ?? 0, far = s[Math.min(s.length - 1, Math.floor(s.length * 0.9))] ?? 0; return s.length >= 3 && far > mid * 1.75 ? far : mid; };
+  // Where a line breaks: a wait of almost twice the pace, that is also long next to the waits around it. The same rule as the graphs in Orion.
+  const breaks = (t, bucketMs) => {
+    const step = pace(t.slice(1).map((x, i) => x - t[i])), quiet = step > 0 ? Math.max(step * 1.75, bucketMs * 2) : 2 * MIN, cut = new Set();
+    for (let i = 1; i < t.length; i++) {
+      const wait = t[i] - t[i - 1]; if (wait <= quiet) continue;
+      const near = []; for (let k = Math.max(1, i - 5); k <= Math.min(t.length - 1, i + 5); k++) if (k !== i) near.push(t[k] - t[k - 1]);
+      near.sort((x, y) => y - x); if (near.length < 3 || wait > near[Math.floor(near.length * 0.35)] * 1.75) cut.add(i);
+    }
+    return { step, quiet, cut };
+  };
 
   /* ── data ── */
   const devices = R.devices.map(d => {
     let t0 = d.t0; const t = d.t.map(x => (t0 += x));
-    const step = pace(t.slice(1).map((x, i) => x - t[i]));
-    const quiet = step > 0 ? Math.max(step * 1.75, d.bucketMs * 2) : 2 * MIN; // almost twice the pace of this sensor is a gap, a little late is not
-    const gaps = [];
-    for (let i = 1; i < t.length; i++) if (t[i] - t[i - 1] > quiet) gaps.push([t[i - 1], t[i]]);
+    const { step, quiet, cut } = breaks(t, d.bucketMs), gaps = [...cut].map(i => [t[i - 1], t[i]]);
     const fields = d.fields.filter(x => x.kind === 'number').map((x, i) => {
       const v = d.cols[x.key], lo = d.lo?.[x.key] ?? v, hi = d.hi?.[x.key] ?? v;
       let min = -1, max = -1, sum = 0, n = 0, last = -1;
       for (let k = 0; k < v.length; k++) { if (v[k] == null) continue; sum += v[k]; n++; last = k; if (min < 0 || lo[k] < lo[min]) min = k; if (max < 0 || hi[k] > hi[max]) max = k; }
-      return { ...x, v, lo, hi, n, avg: sum / n, min, max, last, spread: n ? hi[max] - lo[min] : 0, ink: x.color || `var(--s${(i % 8) + 1})` };
+      // Each parameter has its own pace: not all of them arrive in the same message.
+      const own = []; for (let k = 0; k < v.length; k++) if (v[k] != null) own.push(k);
+      const mine = breaks(own.map(k => t[k]), d.bucketMs), cut = new Set([...mine.cut].map(k => own[k]));
+      return { ...x, v, lo, hi, n, cut, quiet: mine.quiet, avg: sum / n, min, max, last, spread: n ? hi[max] - lo[min] : 0, ink: x.color || `var(--s${(i % 8) + 1})` };
     }).filter(x => x.n);
-    const spans = Object.values(d.prev ?? {})[0]?.map((x, i, a) => (i ? x[0] - a[i - 1][0] : 0)) ?? [];
-    return { ...d, t, step, quiet, gaps, fields, prevGap: Math.max(pace(spans) * 4, pace(spans) > 0 ? Math.min(2 * MIN, pace(spans) * 20) : 2 * MIN) };
+    return { ...d, t, step, quiet, gaps, fields };
   });
   const asked = R.asked ?? { from: R.from, to: R.to };
   const show = { compare: true, side: true, together: true, reliability: true, rhythm: true, track: true, readings: true, ...R.show };
@@ -98,7 +107,7 @@
       if (fd.v[i] == null) continue;
       const x = Math.round(X(d.t[i])), c = cols.get(x);
       if (c) { c.s += fd.v[i]; c.n++; c.lo = Math.min(c.lo, fd.lo[i]); c.hi = Math.max(c.hi, fd.hi[i]); c.t2 = d.t[i]; }
-      else cols.set(x, { x, s: fd.v[i], n: 1, lo: fd.lo[i], hi: fd.hi[i], t: d.t[i], t2: d.t[i] });
+      else cols.set(x, { x, s: fd.v[i], n: 1, lo: fd.lo[i], hi: fd.hi[i], t: d.t[i], t2: d.t[i], cut: fd.cut.has(i) });
       if (d.t[i] >= from && d.t[i] <= to) { lo = Math.min(lo, fd.lo[i]); hi = Math.max(hi, fd.hi[i]); }
     }
     if (lo === Infinity) return { body: `<text x="${PAD}" y="${hh / 2}">No readings in this window</text>`, X };
@@ -106,12 +115,12 @@
     const pad = (hi - lo) * 0.08, L = lo - (lo >= 0 && lo - pad < 0 ? lo : pad), H = hi + pad;
     const Y = v => 6 + (1 - (v - L) / (H - L)) * (hh - 28);
     const pts = [...cols.values()], segs = [[]];
-    pts.forEach((p, i) => { if (i && p.t - pts[i - 1].t2 > d.quiet) segs.push([]); segs[segs.length - 1].push(p); });
+    pts.forEach((p, i) => { if (i && p.cut) segs.push([]); segs[segs.length - 1].push(p); });
     let out = '';
     for (const v of valueTicks(L, H, 4)) out += `<line x1="${PAD}" x2="${w - 8}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${PAD - 7}" y="${Y(v) + 4}" text-anchor="end">${value(v, H - L)}</text>`;
     if (d.prev?.[fd.key] && show.compare) {
-      const p = d.prev[fd.key].filter(x => x[0] >= from && x[0] <= to && x[1] >= L && x[1] <= H);
-      if (p.length > 1) out += `<path d="${p.map((x, i) => `${i && x[0] - p[i - 1][0] < d.prevGap ? 'L' : 'M'}${X(x[0]).toFixed(1)} ${Y(x[1]).toFixed(1)}`).join('')}" fill="none" stroke="var(--dim)" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+      const all = d.prev[fd.key], cut = breaks(all.map(x => x[0]), d.bucketMs).cut, p = all.map((x, i) => [x[0], x[1], cut.has(i)]).filter(x => x[0] >= from && x[0] <= to && x[1] >= L && x[1] <= H);
+      if (p.length > 1) out += `<path d="${p.map((x, i) => `${i && !x[2] ? 'L' : 'M'}${X(x[0]).toFixed(1)} ${Y(x[1]).toFixed(1)}`).join('')}" fill="none" stroke="var(--dim)" stroke-width="1.2" stroke-dasharray="4 3"/>`;
     }
     let end = 0;
     for (const [t, name] of timeTicks(from, to, w / 78)) { const x = X(t); if (x - end < 44 || x > w - 26) continue; end = x; out += `<text x="${x}" y="${hh - 4}" text-anchor="middle">${esc(name)}</text>`; }
@@ -141,10 +150,10 @@
     out += silence(d, X, from, to, hh);
     fds.forEach((fd, n) => {
       const cols = new Map();
-      for (let i = a; i <= b; i++) { if (fd.v[i] == null) continue; const x = Math.round(X(d.t[i])), c = cols.get(x); if (c) { c.s += fd.v[i]; c.n++; c.t2 = d.t[i]; } else cols.set(x, { x, s: fd.v[i], n: 1, t: d.t[i], t2: d.t[i] }); }
+      for (let i = a; i <= b; i++) { if (fd.v[i] == null) continue; const x = Math.round(X(d.t[i])), c = cols.get(x); if (c) { c.s += fd.v[i]; c.n++; c.t2 = d.t[i]; } else cols.set(x, { x, s: fd.v[i], n: 1, t: d.t[i], t2: d.t[i], cut: fd.cut.has(i) }); }
       let path = '', dots = '', open = 0, before = null;
       for (const p of cols.values()) {
-        const go = before && p.t - before.t2 <= d.quiet, py = Y[n](p.s / p.n).toFixed(1);
+        const go = before && !p.cut, py = Y[n](p.s / p.n).toFixed(1);
         if (!go && before && open === 1) dots += `<circle cx="${before.x}" cy="${before.y}" r="2.5" fill="${fd.ink}"/>`;
         path += `${go ? 'L' : 'M'}${p.x} ${py}`; open = go ? open + 1 : 1; before = { x: p.x, y: py, t2: p.t2 };
       }
@@ -475,7 +484,7 @@
         const x = l.X?.(head); if (l.cross && inside) l.cross.firstChild.setAttribute('d', `M${x} 6V${l.H - 22}`);
         l.at = l.all.map((fd, n) => {
           let i = at(l.d.t, head); while (i > 0 && fd.v[i] == null) i--;
-          const old = i < 0 || fd.v[i] == null || head - l.d.t[i] > l.d.quiet, dot = l.cross?.children[n + 1], y = old || !l.Ys ? null : l.Ys[n](fd.v[i]);
+          const old = i < 0 || fd.v[i] == null || head - l.d.t[i] > fd.quiet, dot = l.cross?.children[n + 1], y = old || !l.Ys ? null : l.Ys[n](fd.v[i]);
           l.nows[n].replaceChildren(old ? '–' : value(fd.v[i], fd.spread), h('small', { text: old ? '' : ` ${fd.unit}` }));
           if (dot) { dot.style.display = y == null ? 'none' : ''; if (y != null) { dot.setAttribute('cx', x); dot.setAttribute('cy', y); } }
           return y;
@@ -483,7 +492,7 @@
         continue;
       }
       let i = at(l.d.t, head); while (i > 0 && l.fd.v[i] == null) i--;
-      const old = i < 0 || head - l.d.t[i] > l.d.quiet, v = i < 0 ? null : l.fd.v[i];
+      const old = i < 0 || head - l.d.t[i] > l.fd.quiet, v = i < 0 ? null : l.fd.v[i];
       l.now.replaceChildren(old ? '–' : value(v, l.fd.spread), h('small', { text: old ? ' no signal' : ` ${l.fd.unit}` }));
       if (!l.cross) continue;
       const inside = head >= view.from && head <= view.to;

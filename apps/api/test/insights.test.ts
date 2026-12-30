@@ -26,6 +26,12 @@ describe('findings', () => {
     const quiet = findingsFor(device(wave, 48), null, 'UTC', to)[0];
     expect(quiet).toMatchObject({ kind: 'silence', values: { duration: '25 hours' } });
   });
+  it('measures silence by the pace of the device', () => {
+    const at = (waits: number[]) => { const e = device(wave, waits.length + 1); let t = from; e.t = [from, ...waits.map(w => (t += w * 60_000))]; e.to = t; return kinds(e); };
+    const every = (m: number) => Array.from({ length: 40 }, () => m);
+    for (const m of [2, 5, 10, 15]) { expect(at([...every(m), m * 1.2, ...every(m)])).not.toContain('silence'); expect(at([...every(m), m * 2, ...every(m)])).toContain('silence'); }
+    expect(at(Array.from({ length: 80 }, (_, i) => (i % 2 ? 15 : 0.05)))).not.toContain('silence'); // sent in pairs
+  });
   it('does not call a machine that starts and stops odd', () => {
     expect(kinds(device(i => (i % 9 < 5 ? 0 : 55)))).not.toContain('spike');
   });

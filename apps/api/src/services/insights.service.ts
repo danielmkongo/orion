@@ -49,11 +49,13 @@ export function findingsFor(e: DeviceExport, before: SeriesResult | null, tz: st
   }
 
   const steps = e.t.slice(1).map((t, i) => t - e.t[i]);
-  const limit = Math.max(median(steps) * 4, e.bucketMs * 2.5, 15 * MIN);
+  // Silence is a wait of almost twice the pace of this device, the same rule as on the graphs. Pairs, bursts and late readings are its pace.
+  const waits = [...steps].sort((a, b) => a - b), usual = waits[waits.length >> 1] ?? 0, long = waits[Math.floor(waits.length * 0.9)] ?? 0;
+  const pace = waits.length >= 3 && long > usual * 1.75 ? long : usual, limit = Math.max(pace * 1.75, e.bucketMs * 2);
   // Silence up to the end of the period counts too: it is the most useful kind to hear about.
   const spans = e.t.length ? [...steps, e.to - e.t[e.t.length - 1]] : [];
   const worst = spans.reduce((b, s, i) => (s > spans[b] ? i : b), 0);
-  if (spans.length && spans[worst] > limit) out.push({ kind: 'silence', weight: Math.min(95, 45 + (spans[worst] / span) * 200), tone: 'warn', t: e.t[worst], values: { duration: duration(spans[worst]), time: at(e.t[worst]) } });
+  if (pace && spans[worst] > limit) out.push({ kind: 'silence', weight: Math.min(95, (spans[worst] > limit * 2 ? 45 : 15) + (spans[worst] / span) * 200) /* one missed reading is hardly news */, tone: 'warn', t: e.t[worst], values: { duration: duration(spans[worst]), time: at(e.t[worst]) } });
 
   let metres = 0;
   for (let i = 1; i < e.track.length; i++) {
