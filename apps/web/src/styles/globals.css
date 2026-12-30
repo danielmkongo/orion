@@ -850,6 +850,40 @@
     .telemetry-devices .map-row { flex: 0 0 210px; border: 1px solid hsl(var(--border)); margin-right: -1px; }
   }
 
+  /* ── Explore ─────────────────────────────────────────── */
+  .timeline canvas { display: block; touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none; font-family: var(--font-sans); }
+  .timeline canvas:active { cursor: grabbing; } .timeline canvas.is-selecting { cursor: ew-resize; }
+  .timeline canvas:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; } .timeline canvas:focus:not(:focus-visible) { outline: none; }
+  .explore-meta { display: flex; flex-wrap: wrap; gap: 8px; }
+  .explore-device label { display: grid; place-items: center; width: 32px; height: 32px; margin: -4px -8px -4px 0; cursor: pointer; }
+  .explore-device .map-row-main > span { flex: 1; min-width: 0; }
+  .explore-hint { margin: 14px 0 0; font-size: 12.5px; color: hsl(var(--muted-fg)); }
+  .explore-plot { position: relative; }
+  .explore-none { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; font-size: 13px; pointer-events: none; }
+  .explore-none strong { font-weight: 500; } .explore-none button { pointer-events: auto; }
+  .overview { margin: 10px 16px 0 52px; }
+  .overview-strip { position: relative; height: 34px; overflow: hidden; touch-action: none; cursor: pointer; color: hsl(var(--muted-fg)); border: solid hsl(var(--border)); border-width: 1px 0; }
+  .overview-strip svg { display: block; opacity: 0.8; }
+  .overview-mark { position: absolute; top: 0; bottom: 0; min-width: 6px; background: hsl(var(--primary) / 0.16); border: solid hsl(var(--primary)); border-width: 0 2px; cursor: grab; }
+  .overview-ends { display: flex; justify-content: space-between; margin-top: 4px; font-size: 11.5px; color: hsl(var(--muted-fg)); }
+  .explore-marked { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-top: 14px; padding: 10px 14px; background: hsl(var(--surface)); border: 1px solid hsl(var(--primary)); font-size: 13px; }
+  .explore-marked span { flex: 1 1 240px; } .explore-marked b { margin-right: 6px; }
+  .explore-runs { margin-top: 20px; border-top: 1px solid hsl(var(--border)); }
+  .explore-runs h3, .run-facts h3 { margin: 0; font-size: 14px; font-weight: 600; }
+  .explore-runs-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; }
+  .explore-run { display: grid; grid-template-columns: minmax(130px, 240px) minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 6px 0; font-size: 13px; color: hsl(var(--muted-fg)); }
+  .explore-run .input { height: 32px; font-size: 13px; }
+  .facts { transition: opacity 0.15s; } .facts.is-stale { opacity: 0.55; }
+  .run-facts { margin-top: 24px; } .run-facts ul { margin: 8px 0 14px; padding-left: 18px; font-size: 14.5px; line-height: 1.55; max-width: 78ch; }
+  .views { position: relative; }
+  .views-panel { text-align: left; font-family: var(--font-sans); color: hsl(var(--fg)); position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; width: min(340px, calc(100vw - 32px)); max-height: 70vh; overflow-y: auto; padding: 14px; background: hsl(var(--surface)); border: 1px solid hsl(var(--border-strong)); box-shadow: var(--shadow-2); display: grid; gap: 8px; font-size: 13px; }
+  .views-panel h3 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: hsl(var(--muted-fg)); }
+  .views-panel form { display: grid; gap: 9px; justify-items: start; border-top: 1px solid hsl(var(--border)); padding-top: 8px; } .views-panel form label { display: flex; gap: 8px; align-items: center; }
+  .views-row { display: flex; align-items: center; gap: 4px; }
+  .views-open { flex: 1; min-width: 0; padding: 7px 8px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; } .views-open:hover, .views-open.is-on { background: hsl(var(--muted)); }
+  .views-open b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; } .views-open small { color: hsl(var(--muted-fg)); }
+  @media (max-width: 900px) { .views-panel { right: auto; left: 0; } .explore-run { grid-template-columns: minmax(0, 1fr) auto auto; } .explore-run span { grid-column: 1 / -1; grid-row: 2; } .overview { margin-right: 8px; } }
+
   /* ── Telemetry explorer ─────────────────────────────── */
   .btn-on, .btn-on:hover:not(:disabled) { background: hsl(var(--fg)); color: hsl(var(--bg)); border-color: hsl(var(--fg)); }
   .btn-sm.btn-icon { width: 30px; }

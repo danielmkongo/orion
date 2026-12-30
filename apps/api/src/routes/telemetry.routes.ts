@@ -84,6 +84,13 @@ export async function telemetryRoutes(app: FastifyInstance) {
     return reply.send(result);
   });
 
+  app.get('/telemetry/extent', read, async (req, reply) => {
+    const q = req.query as any;
+    if (!isObjectId(q.deviceId)) return reply.code(400).send({ error: 'deviceId required' });
+    const found = await telemetryService.extent(q.deviceId, req.user.orgId, q.around);
+    return found ? reply.send(found) : reply.code(404).send({ error: 'Device not found' });
+  });
+
   app.get('/telemetry/series', read, async (req, reply) => {
     const { deviceId, field, from, to, limit } = req.query as any;
     if (!deviceId || !isFieldKey(field)) return reply.code(400).send({ error: 'deviceId and field required' });

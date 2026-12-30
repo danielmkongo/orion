@@ -51,7 +51,7 @@ const BUCKETS_MS = [
   3600, 7200, 10_800, 21_600, 43_200, 86_400, 7 * 86_400,
 ].map(s => s * 1000);
 
-const MAX_RANGE_MS = 400 * 86_400_000;
+const MAX_RANGE_MS = 20 * 366 * 86_400_000;
 /** Parameters one chart or report may carry. */
 export const MAX_FIELDS = 40;
 /** Tolerance for device clocks that run slightly ahead of the server. */
@@ -140,6 +140,23 @@ export class TelemetryService {
   private async clock(deviceId: string, orgId: string): Promise<(DeviceClock & { lastDataAt?: Date }) | null> {
     if (!isObjectId(deviceId)) return null;
     return Device.findOne({ _id: deviceId, orgId }).select('timezone timestampFormat clockOffsetMin lastDataAt').lean() as any;
+  }
+
+  /** When a device's readings begin and end, and the nearest ones around a moment, so a reader never scrolls into nothing. */
+  async extent(deviceId: string, orgId: string, around?: unknown) {
+    const device = await this.clock(deviceId, orgId);
+    if (!device) return null;
+    const own = { deviceId: new Types.ObjectId(deviceId), orgId: new Types.ObjectId(orgId) };
+    const latest = new Date(toStored(Date.now(), device) + FUTURE_SLACK_MS);
+    const find = async (range: Record<string, Date>, order: 1 | -1) => {
+      const doc = await Telemetry.findOne({ ...own, timestamp: { $lte: latest, ...range } }).sort({ timestamp: order }).select('timestamp').lean() as any;
+      return doc ? toReal(+doc.timestamp, device) : null;
+    };
+    const t = parseTime(around, NaN), at = Number.isFinite(t) ? new Date(toStored(t, device)) : null;
+    const [first, last, before, after] = await Promise.all([
+      find({}, 1), find({}, -1), at ? find({ $lte: at < latest ? at : latest }, -1) : null, at ? find({ $gte: at }, 1) : null,
+    ]);
+    return { first, last, before, after };
   }
 
   /**

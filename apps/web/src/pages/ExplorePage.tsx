@@ -1,0 +1,338 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowRight, Download, Link2, Maximize2, Minus, Plus, Radar, SquareDashedMousePointer, Table2, X } from 'lucide-react';
+import toast from 'react-hot-toast';
+import apiClient from '@/api/client';
+import { devicesApi } from '@/api/devices';
+import { telemetryApi } from '@/api/telemetry';
+import { viewsApi, type ExploreState, type SavedView } from '@/api/views';
+import { RangePicker, type FieldInfo } from '@/components/charts/TelemetryExplorer';
+import type { ChartMarker } from '@/components/charts/LineChart';
+import { dashes, distinctColors, fieldColors, seriesColor } from '@/components/charts/colors';
+import { DAY, HOUR, MINUTE, RANGES, findAnomalies, formatDuration, formatMoment, formatValue } from '@/components/charts/time';
+import { Working } from '@/components/Working';
+import { Facts, RunFacts, usePeriod } from '@/components/explore/Facts';
+import { Overview } from '@/components/explore/Overview';
+import { Timeline, type TimeLine } from '@/components/explore/Timeline';
+import { ViewsMenu } from '@/components/explore/ViewsMenu';
+import type { Run } from '@/components/explore/runs';
+import { TileStore } from '@/components/explore/tiles';
+import { TimeView } from '@/components/explore/view';
+import { useSocket } from '@/hooks/useSocket';
+import { deviceFields } from '@/lib/fields';
+import { reportLink } from '@/lib/report-link';
+import { useFmtTs } from '@/lib/use-fmt-ts';
+import { getCategoryIconInfo, timeAgo } from '@/lib/utils';
+
+const MAX_DEVICES = 8, MAX_LINES = 20, MAX_RUNS = 8;
+const SPANS = [...RANGES, { id: '1y', label: '1Y', ms: 365 * DAY }];
+const KEPT = 'orion_explore';
+const EMPTY: ExploreState = { devices: [], fields: [], runs: [], comparing: false, stacked: false, normalize: false, area: false, span: DAY };
+
+/** `/explore?device=…`, or the whole picture as made by Copy link: `devices`, `fields`, `from` and `to`. */
+export function stateFromLink(q: URLSearchParams): ExploreState | null {
+  const list = (k: string) => (q.get(k) ?? '').split(',').filter(Boolean);
+  const devices = [...new Set([...list('device'), ...list('devices')])].slice(0, MAX_DEVICES);
+  if (!devices.length) return null;
+  const from = Number(q.get('from')), to = Number(q.get('to')), span = SPANS.find(s => s.id === q.get('range'))?.ms;
+  return { ...EMPTY, devices, fields: list('fields'), stacked: q.has('stacked'), normalize: q.has('normalize'), ...(from > 0 && to > from ? { from, to } : { span: span ?? DAY }) };
+}
+function kept(): ExploreState | null {
+  try { const s = JSON.parse(sessionStorage.getItem(KEPT) ?? 'null'); return s && Array.isArray(s.devices) && Array.isArray(s.fields) && Array.isArray(s.runs) ? { ...EMPTY, ...s } : null; } catch { return null; }
+}
+
+export function ExplorePage() {
+  const [query] = useSearchParams(), id = query.get('view');
+  const { data: views, isPending, isError } = useQuery({ queryKey: ['views'], queryFn: viewsApi.list, enabled: !!id, staleTime: 60_000 });
+  const [chosen, setChosen] = useState<{ n: number; view: SavedView } | null>(null);
+  if (id && isPending) return <div className="page"><div className="skeleton" style={{ height: 320, marginTop: 40 }} /></div>;
+  const linked = id ? views?.find(v => v.id === id) ?? null : null, view = chosen?.view ?? linked;
+  return <Explore key={`${query}#${chosen?.n ?? ''}`} opened={view} start={view?.state ?? stateFromLink(query) ?? kept() ?? EMPTY}
+    notice={id && !linked ? (isError ? 'Saved views could not be loaded.' : 'That view was deleted, or its owner has not shared it.') : ''}
+    onOpen={v => setChosen(c => ({ n: (c?.n ?? 0) + 1, view: v }))} />;
+}
+
+/** React hears about a scroll once it rests, so the figures below the graph are fetched once and not on every step. */
+function useResting(view: TimeView) {
+  const [rest, setRest] = useState({ from: view.from, to: view.to });
+  useEffect(() => {
+    let timer = 0;
+    return view.subscribe(() => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => setRest(r => {
+        const moved = Math.abs(r.to - view.to) + Math.abs(r.from - view.from);
+        return moved > view.span * (view.live ? 0.03 : 0.0005) ? { from: view.from, to: view.to } : r; // a live view creeps along; that is not a scroll
+      }), 280);
+    });
+  }, [view]);
+  return rest;
+}
+
+function Explore({ start, opened, notice, onOpen }: { start: ExploreState; opened: SavedView | null; notice: string; onOpen: (v: SavedView) => void }) {
+  const queryClient = useQueryClient();
+  const { displayTz: tz } = useFmtTs();
+  const { on, subscribeDevice } = useSocket();
+  const [state, setState] = useState(start);
+  const [saved, setSaved] = useState(opened);
+  const change = useCallback((next: Partial<ExploreState>) => setState(s => ({ ...s, ...next })), []);
+  const [filter, setFilter] = useState(''), [table, setTable] = useState(false), [unusual, setUnusual] = useState(false);
+  const [pinned, setPinned] = useState<string | null>(null), [pointed, setPointed] = useState<string | null>(null);
+  const [select, setSelect] = useState(false), [marked, setMarked] = useState<{ from: number; to: number } | null>(null);
+  const remembered = useRef<Record<string, string[]>>({}); // parameters last chosen for each device
+
+  const [store] = useState(() => new TileStore(telemetryApi.timeseries));
+  const [view] = useState(() => { const now = Date.now(); return new TimeView(start.from ?? now - (start.span ?? DAY), start.to ?? now); });
+  const [runView] = useState(() => { const v = new TimeView(0, Math.max(HOUR, ...start.runs.map(r => r.to - r.from))); v.min = 0; return v; });
+
+  /* ── devices and parameters ── */
+  const { data: list, isLoading } = useQuery({ queryKey: ['devices', 'explore'], queryFn: () => devicesApi.list({ limit: 500 }) });
+  const all = useMemo(() => (list?.devices ?? []) as any[], [list]);
+  const first = all.find(d => d.status === 'online')?._id ?? all[0]?._id;
+  const devices = useMemo(() => { const own = state.devices.filter(id => all.some(d => d._id === id)); return own.length || !first ? own : [first as string]; }, [state.devices, all, first]);
+  const shownDevices = useMemo(() => (state.comparing ? [...new Set([...devices, ...state.runs.map(r => r.device)])].filter(id => all.some(d => d._id === id)) : devices), [devices, state.comparing, state.runs, all]);
+  const nameOf = useCallback((id: string) => all.find(d => d._id === id)?.name ?? 'Device', [all]);
+
+  const latest = useQueries({
+    queries: shownDevices.map(id => ({ queryKey: ['telemetry', 'latest', id], queryFn: () => telemetryApi.latest(id), refetchInterval: 30_000 })),
+    combine: r => ({ ready: r.every(x => !x.isPending), values: Object.fromEntries(shownDevices.map((id, i) => [id, (r[i].data?.fields ?? {}) as Record<string, unknown>])) as Record<string, Record<string, unknown>> }),
+  });
+  const signature = JSON.stringify(shownDevices.map(id => [id, Object.keys(latest.values[id] ?? {})]));
+  // The values change with every reading; which parameters there are rarely does.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const owned = useMemo(() => Object.fromEntries(shownDevices.map(id => [id, deviceFields(all.find(d => d._id === id), latest.values[id])])) as Record<string, FieldInfo[]>, [signature, all]);
+  const fields = useMemo(() => { const out: FieldInfo[] = []; for (const id of shownDevices) for (const f of owned[id] ?? []) if (!out.some(o => o.key === f.key)) out.push(f); return out; }, [owned, shownDevices]);
+  const selected = useMemo(() => { const own = state.fields.filter(k => fields.some(f => f.key === k)); return own.length ? own : fields.slice(0, 1).map(f => f.key); }, [state.fields, fields]);
+
+  const only = (id: string) => {
+    if (devices.length === 1) remembered.current[devices[0]] = selected;
+    setPinned(null); setMarked(null); change({ devices: [id], fields: remembered.current[id] ?? selected, comparing: false });
+  };
+  const also = (id: string) => {
+    if (devices.includes(id)) { if (devices.length > 1) change({ devices: devices.filter(d => d !== id) }); return; }
+    if (devices.length >= MAX_DEVICES) { toast(`A graph can hold ${MAX_DEVICES} devices.`); return; }
+    if ((devices.length + 1) * selected.length > MAX_LINES) { toast(`That would be more than ${MAX_LINES} lines. Choose fewer parameters first.`); return; }
+    change({ devices: [...devices, id], fields: selected, comparing: false });
+  };
+  const toggle = (key: string) => {
+    const next = selected.includes(key) ? selected.filter(k => k !== key) : [...selected, key];
+    if (!next.length) return;
+    if (next.length > selected.length && next.length * (state.comparing ? state.runs.length : devices.length) > MAX_LINES) { toast(`A graph can hold ${MAX_LINES} lines. Remove a parameter or a device first.`); return; }
+    change({ fields: next });
+  };
+
+  /* ── lines ── */
+  const colors = useMemo(() => fieldColors(fields, selected), [fields, selected]);
+  const lines = useMemo<TimeLine[]>(() => {
+    const many = devices.length > 1;
+    const raw = devices.flatMap(id => selected.flatMap(k => { const f = owned[id]?.find(x => x.key === k); return f ? [{ id: `${id}|${k}`, device: id, field: k, unit: f.unit, label: many ? (selected.length > 1 ? `${nameOf(id)}, ${f.label}` : nameOf(id)) : f.label }] : []; }));
+    const inks = many ? distinctColors(raw.map((_, i) => seriesColor(i))) : raw.map(l => colors[l.field]), dash = dashes(inks);
+    return raw.map((l, i) => ({ ...l, color: inks[i], dash: dash[i] }));
+  }, [devices, selected, owned, colors, nameOf]);
+  const runLines = useMemo<TimeLine[]>(() => {
+    const raw = state.runs.flatMap((r, i) => selected.flatMap(k => { const f = owned[r.device]?.find(x => x.key === k); return f ? [{ id: `${i}|${k}`, device: r.device, field: k, unit: f.unit, start: r.from, length: r.to - r.from, label: selected.length > 1 ? `${r.name}, ${f.label}` : r.name }] : []; }));
+    const inks = distinctColors(raw.map((_, i) => seriesColor(i))), dash = dashes(inks);
+    return raw.map((l, i) => ({ ...l, color: inks[i], dash: dash[i] }));
+  }, [state.runs, selected, owned]);
+  const chosenFields = useMemo(() => selected.map(k => fields.find(f => f.key === k)!).filter(Boolean), [selected, fields]);
+  const comparing = state.comparing && state.runs.length > 0;
+  const drawn = comparing ? runLines : lines, active = comparing ? runView : view;
+  const front = pointed ?? pinned;
+
+  /* ── how far back it goes ── */
+  const extents = useQueries({
+    queries: devices.map(id => ({ queryKey: ['extent', id], queryFn: () => telemetryApi.extent(id), staleTime: 5 * MINUTE })),
+    combine: r => { const firsts = r.map(x => x.data?.first).filter((x): x is number => x != null), lasts = r.map(x => x.data?.last).filter((x): x is number => x != null); return { ready: r.length > 0 && r.every(x => !x.isPending), min: firsts.length ? Math.min(...firsts) : null, last: lasts.length ? Math.max(...lasts) : null }; },
+  });
+  const landed = useRef(start.from != null);
+  const [away, setAway] = useState<number | null>(null);
+  useEffect(() => {
+    if (!extents.ready) return;
+    view.min = extents.min ?? -Infinity;
+    // A device that has been quiet for a while opens on its last readings, not on an empty graph.
+    if (!landed.current && extents.last != null && extents.last < view.from) { const span = view.span; view.set(extents.last - span * 0.95, extents.last + span * 0.05); setAway(extents.last); }
+    landed.current = true; view.tell();
+  }, [extents.ready, extents.min, extents.last, view]);
+  useEffect(() => { const v = Math.max(HOUR, ...state.runs.map(r => r.to - r.from)); runView.max = () => v; runView.set(0, v); }, [state.runs, runView]);
+
+  /* ── the present ── */
+  useEffect(() => {
+    const follow = setInterval(() => { if (view.live && !view.moving && !document.hidden) { const now = Date.now(); view.set(now - view.span, now); } }, view.span <= DAY ? 2000 : 30_000);
+    const refetch = setInterval(() => { if (view.live && !document.hidden) devices.forEach(id => store.refresh(id)); }, MINUTE);
+    const waiting = new Map<string, ReturnType<typeof setTimeout>>();
+    const stops = devices.map(id => subscribeDevice(id));
+    stops.push(on<any>('telemetry.update', e => {
+      const id = e?.deviceId ?? e?.data?.deviceId; if (!devices.includes(id) || waiting.has(id)) return;
+      waiting.set(id, setTimeout(() => { waiting.delete(id); store.refresh(id); queryClient.invalidateQueries({ queryKey: ['telemetry', 'latest', id] }); }, 3000));
+    }));
+    return () => { clearInterval(follow); clearInterval(refetch); stops.forEach(f => f()); waiting.forEach(clearTimeout); };
+  }, [devices, view, store, on, subscribeDevice, queryClient]);
+
+  const where = useSyncExternalStore(view.subscribe, () => `${view.live ? 1 : 0}|${SPANS.find(s => Math.abs(view.span / s.ms - 1) < 0.01)?.id ?? ''}`);
+  const live = where[0] === '1', spanId = where.slice(2);
+  const rest = useResting(view);
+  const toSpan = (ms: number) => { const end = view.live ? Date.now() : view.to; view.go(end - ms, end); };
+  const everything = () => { if (Number.isFinite(view.min)) { const now = Date.now(); view.go(view.min - (now - view.min) * 0.01, now); } };
+  const zoom = (k: number) => { const v = active, span = v.span * k, end = v.live ? v.to : (v.from + v.to) / 2 + span / 2; v.go(end - span, end); };
+  const showMoment = (t: number) => { const span = Math.max(view.span / 8, 10 * MINUTE); view.go(t - span / 2, t + span / 2); };
+
+  /* ── figures, alerts, and what to do when there is nothing here ── */
+  const period = usePeriod(comparing ? [] : devices, selected, rest.from, rest.to);
+  const single = devices.length === 1 ? devices[0] : undefined;
+  const { data: alerts } = useQuery({ queryKey: ['alerts', 'device', single], queryFn: () => apiClient.get('/alerts', { params: { deviceId: single, limit: 50 } }).then(r => r.data.data as any[]), enabled: !!single && !comparing, staleTime: MINUTE });
+  const markers = useMemo<ChartMarker[]>(() => {
+    if (comparing) return [];
+    const out: ChartMarker[] = single ? (alerts ?? []).map(a => ({ ts: Date.parse(a.triggeredAt ?? a.createdAt), label: a.title ?? 'Alert', tone: a.severity === 'critical' || a.severity === 'error' ? 'bad' : 'warn' })) : [];
+    if (unusual) for (const l of lines) for (const p of findAnomalies((period.data[l.device]?.series[l.field] ?? []).map(([ts, value]) => ({ ts, value }))).slice(0, 25)) out.push({ ts: p.ts, label: `Unusual ${l.label}: ${formatValue(p.value)}${l.unit ? ` ${l.unit}` : ''}`, tone: 'info' });
+    return out;
+  }, [comparing, single, alerts, unusual, lines, period.data]);
+  const nothing = !comparing && !period.stale && devices.length > 0 && selected.length > 0 && devices.every(id => { const d = period.data[id]; return d && Object.values(d.series).every(s => !s.length); });
+  const { data: near } = useQuery({ queryKey: ['extent', devices[0], 'around', Math.round((rest.from + rest.to) / 2)], queryFn: () => telemetryApi.extent(devices[0], (rest.from + rest.to) / 2), enabled: nothing });
+  const flat = useMemo(() => {
+    if (comparing || state.normalize || state.stacked || lines.length < 2) return [];
+    const spans = lines.map(l => ({ l, s: period.data[l.device]?.stats[l.field] })).filter(x => x.s), axis = Math.max(...spans.map(x => x.s!.max)) - Math.min(...spans.map(x => x.s!.min));
+    return spans.filter(x => x.s!.max > x.s!.min && x.s!.max - x.s!.min < axis * 0.04).map(x => x.l.label);
+  }, [comparing, state.normalize, state.stacked, lines, period.data]);
+
+  /* ── runs ── */
+  const addRuns = (from: number, to: number) => {
+    const room = MAX_RUNS - state.runs.length; if (room <= 0) { toast(`You can compare ${MAX_RUNS} runs.`); return; }
+    const day = (t: number) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: tz }).format(t);
+    const next: Run[] = devices.slice(0, room).map(device => ({ device, from: Math.round(from), to: Math.round(Math.min(to, Date.now())), name: devices.length > 1 || state.runs.some(r => r.device !== device) ? `${nameOf(device)}, ${day(from)}` : `Run ${state.runs.length + 1}, ${day(from)}` }));
+    change({ runs: [...state.runs, ...next] }); setMarked(null); setSelect(false);
+    if (!state.runs.length && next.length === 1) toast('Run added. Mark another one, then compare them.');
+  };
+  const editRun = (i: number, next: Partial<Run>) => change({ runs: state.runs.map((r, n) => (n === i ? { ...r, ...next } : r)) });
+  const dropRun = (i: number) => { const runs = state.runs.filter((_, n) => n !== i); change({ runs, comparing: state.comparing && runs.length > 0 }); };
+  const areas = useMemo(() => state.runs.filter(r => devices.includes(r.device)).map(r => ({ from: r.from, to: r.to, label: r.name })), [state.runs, devices]);
+
+  /* ── keeping and sharing ── */
+  const current = useCallback((): ExploreState => ({ ...state, devices, fields: selected, comparing, ...(view.live ? { span: Math.round(view.span), from: undefined, to: undefined } : { from: Math.round(view.from), to: Math.round(view.to), span: undefined }) }), [state, devices, selected, comparing, view]);
+  useEffect(() => { if (!devices.length || !selected.length) return; try { sessionStorage.setItem(KEPT, JSON.stringify(current())); } catch { /* private window */ } }, [current, rest, devices.length, selected.length]);
+  const copy = async () => {
+    const s = current(), q = new URLSearchParams();
+    if (saved) q.set('view', saved.id);
+    else { q.set('devices', s.devices.join()); q.set('fields', s.fields.join()); if (s.from) { q.set('from', String(s.from)); q.set('to', String(s.to)); } else if (spanId) q.set('range', spanId); if (s.stacked) q.set('stacked', '1'); if (s.normalize) q.set('normalize', '1'); }
+    try { await navigator.clipboard.writeText(`${location.origin}/explore?${q}`); toast.success(saved && !saved.shared ? 'Link copied. The view is private, so only you can open it.' : 'Link copied. It opens for people in your workspace.'); }
+    catch { toast.error('The browser did not allow copying.'); }
+  };
+
+  const shown = all.filter(d => d.name.toLowerCase().includes(filter.trim().toLowerCase()));
+  const loading = !comparing && devices.length > 0 && (!latest.ready || selected.length > 0 && !Object.values(period.data).some(Boolean));
+  const graph = { view: active, store, tz, normalize: state.normalize, area: state.area, runs: comparing, markers, areas: comparing ? [] : areas, front, select, onSelect: comparing ? undefined : (from: number, to: number) => { setMarked({ from, to }); setSelect(false); } };
+  const height = Math.max(380, Math.min(560, 200 + drawn.length * 18));
+
+  return (
+    <div className="page explore">
+      <div className="ph"><div>
+        <h1><em>Explore</em>.</h1>
+        <p className="lede">Drag the graph sideways to go back in time. Pinch, or hold Ctrl and scroll, to zoom.</p>
+      </div>
+        <div className="meta explore-meta">
+          <ViewsMenu current={current} open={saved} onOpen={v => (v && v.id !== saved?.id ? onOpen(v) : setSaved(v))} />
+          <button type="button" className="btn btn-sm" onClick={copy}><Link2 size={13} /> Copy link</button>
+          {single && <Link className="btn btn-sm" to={`/devices/${single}`}>Open {nameOf(single)} <ArrowRight size={13} /></Link>}
+        </div>
+      </div>
+      {notice && <p className="explorer-flat" role="status">{notice}</p>}
+
+      <div className="telemetry-layout">
+        <aside>
+          {all.length > 8 && <input className="input" placeholder="Find a device" value={filter} onChange={e => setFilter(e.target.value)} style={{ marginBottom: 10 }} />}
+          <div className="telemetry-devices">
+            {isLoading && [0, 1, 2].map(i => <div key={i} className="skeleton" style={{ height: 46, marginBottom: 6 }} />)}
+            {shown.map(d => {
+              const { Icon } = getCategoryIconInfo(d.category), isOn = devices.includes(d._id);
+              return (
+                <div key={d._id} className={`map-row explore-device ${isOn ? 'is-on' : ''}`}>
+                  <button type="button" className="map-row-main" aria-current={isOn} onClick={() => only(d._id)}><Icon size={15} /><span><b>{d.name}</b><small>{d.lastSeenAt ? timeAgo(d.lastSeenAt) : 'Never seen'}</small></span></button>
+                  {all.length > 1 && <label title={isOn ? 'Take off the graph' : 'Add to the graph'}><input type="checkbox" checked={isOn} disabled={isOn && devices.length === 1} aria-label={`Show ${d.name} on the graph too`} onChange={() => also(d._id)} /></label>}
+                </div>
+              );
+            })}
+            {!isLoading && !all.length && <p className="dim" style={{ fontSize: 13 }}>No devices yet. <Link className="acc" to="/devices">Add the first one</Link>.</p>}
+          </div>
+          {all.length > 1 && <p className="explore-hint">Tick more devices to put them on one graph.</p>}
+        </aside>
+
+        <div style={{ minWidth: 0 }}>
+          {fields.length > 0 && <div className="telemetry-fields" role="group" aria-label="Parameters">{fields.map(f => {
+            const isOn = selected.includes(f.key), v = single ? latest.values[single]?.[f.key] : undefined;
+            return <button key={f.key} type="button" aria-pressed={isOn} className={isOn ? 'is-on' : ''} onClick={() => toggle(f.key)}>
+              <span><i style={{ background: isOn ? (single && !comparing ? colors[f.key] : 'hsl(var(--fg))') : 'transparent' }} />{f.label}</span>
+              {single && !comparing && <b>{typeof v === 'boolean' ? (v ? 'On' : 'Off') : formatValue(v as number)} <small>{f.unit}</small></b>}
+            </button>;
+          })}</div>}
+
+          <div className="explorer-bar">
+            {comparing ? <button type="button" className="btn btn-sm" onClick={() => change({ comparing: false })}>Back to the timeline</button> : (
+              <div className="explorer-tools">
+                <div className="seg" role="group" aria-label="How much time to show">
+                  {SPANS.map(s => <button key={s.id} type="button" aria-pressed={spanId === s.id} className={spanId === s.id ? 'on' : ''} onClick={() => toSpan(s.ms)}>{s.label}</button>)}
+                  <button type="button" onClick={everything}>All</button>
+                </div>
+                <RangePicker quiet ids={[]} tz={tz} value={{ id: 'custom', from: rest.from, to: rest.to }} onChange={r => 'from' in r && view.go(r.from, r.to)} />
+                {!live && <button type="button" className="btn btn-sm btn-primary" onClick={() => { const now = Date.now(); setAway(null); view.go(now - view.span, now); }}>Now <ArrowRight size={13} /></button>}
+              </div>)}
+            <div className="explorer-tools">
+              <button type="button" className="btn btn-sm btn-icon" title="Zoom out" aria-label="Zoom out" onClick={() => zoom(1.6)}><Minus size={14} /></button>
+              <button type="button" className="btn btn-sm btn-icon" title="Zoom in" aria-label="Zoom in" onClick={() => zoom(0.625)}><Plus size={14} /></button>
+              {comparing && <button type="button" className="btn btn-sm" onClick={() => runView.go(0, runView.max())}><Maximize2 size={13} /> Whole runs</button>}
+              {!comparing && <>
+                <button type="button" className={`btn btn-sm ${select ? 'btn-on' : ''}`} aria-pressed={select} onClick={() => { setSelect(v => !v); setMarked(null); }} title="Drag across the graph to mark a part. Holding Shift does the same."><SquareDashedMousePointer size={13} /> Mark a part</button>
+                <button type="button" className={`btn btn-sm ${unusual ? 'btn-on' : ''}`} aria-pressed={unusual} onClick={() => setUnusual(v => !v)} title="Mark readings that do not fit their surroundings"><Radar size={13} /> Unusual</button>
+                <button type="button" className={`btn btn-sm ${table ? 'btn-on' : ''}`} aria-pressed={table} onClick={() => setTable(v => !v)}><Table2 size={13} /> Table</button>
+                {devices.length > 0 && <Link className="btn btn-sm" to={reportLink(devices, { id: 'custom', from: rest.from, to: rest.to }, selected)}><Download size={13} /> Export</Link>}
+              </>}
+              {drawn.length > 1 && <div className="seg" role="group" aria-label="Graph layout">
+                <button type="button" aria-pressed={!state.stacked} className={state.stacked ? '' : 'on'} onClick={() => change({ stacked: false })}>Overlaid</button>
+                <button type="button" aria-pressed={state.stacked} className={state.stacked ? 'on' : ''} onClick={() => change({ stacked: true })}>Stacked</button>
+              </div>}
+              {drawn.length > 1 && !state.stacked && <button type="button" className={`btn btn-sm ${state.normalize ? 'btn-on' : ''}`} aria-pressed={state.normalize} onClick={() => change({ normalize: !state.normalize })} title="Draw each line from its own lowest (0%) to its own highest (100%), to compare shapes">Normalize</button>}
+              <button type="button" className={`btn btn-sm ${state.area ? 'btn-on' : ''}`} aria-pressed={state.area} onClick={() => change({ area: !state.area })}>Fill</button>
+            </div>
+          </div>
+
+          {!comparing && away != null && !live && <p className="explorer-flat" role="status">Nothing has arrived since {formatMoment(away, tz)}, so this opened on the last readings.</p>}
+
+          {drawn.length > 1 && !state.stacked && <div className="explorer-legend" role="group" aria-label="Bring one line forward">{drawn.map(l => (
+            <button key={l.id} type="button" aria-pressed={pinned === l.id} className={pinned === l.id ? 'on' : ''} title={pinned === l.id ? 'Show all equally' : `Keep ${l.label} in front`} onClick={() => setPinned(p => (p === l.id ? null : l.id))}
+              onPointerEnter={() => setPointed(l.id)} onPointerLeave={() => setPointed(null)} onFocus={() => setPointed(l.id)} onBlur={() => setPointed(null)}><i style={{ background: l.color }} />{l.label}{l.unit && <small>{l.unit}</small>}</button>))}</div>}
+
+          <div className="explore-plot">
+            {loading && <Working title="Loading the graph" />}
+            {!drawn.length ? <div className="explorer-empty" style={{ height: 380 }}><span>{!all.length && !isLoading ? 'Add a device to see its readings here' : loading || isLoading ? '' : comparing ? 'These runs have none of the chosen parameters' : 'This device has not sent any readings yet'}</span></div>
+              : state.stacked && drawn.length > 1 ? (comparing ? chosenFields.map(f => ({ key: f.key, name: f.label, unit: f.unit, own: drawn.filter(l => l.field === f.key) })) : drawn.map(l => ({ key: l.id, name: l.label, unit: l.unit, own: [l] }))).map((lane, i, lanes) => (
+                <div key={lane.key} className="explorer-lane"><div className="explorer-lane-name">{lane.own.length === 1 && <span className="chart-key" style={{ background: lane.own[0].color }} />}{lane.name}{lane.unit && <span className="faint">{lane.unit}</span>}</div>
+                  <Timeline {...graph} normalize={false} lines={lane.own} height={comparing ? 220 : 140} showXAxis={i === lanes.length - 1 || comparing} label={lane.name} /></div>))
+              : <Timeline {...graph} lines={drawn} height={height} label={drawn.map(l => l.label).join(', ')} />}
+            {nothing && !loading && <div className="explore-none"><strong>No readings here</strong>
+              {near?.before != null && <button type="button" className="btn btn-sm btn-primary" onClick={() => view.go(near.before! - view.span * 0.95, near.before! + view.span * 0.05)}>Earlier: {formatMoment(near.before, tz)}</button>}
+              {near?.after != null && <button type="button" className="btn btn-sm" onClick={() => view.go(near.after! - view.span * 0.05, near.after! + view.span * 0.95)}>Later: {formatMoment(near.after, tz)}</button>}</div>}
+          </div>
+          {!comparing && extents.min != null && <Overview line={lines[0]} view={view} min={extents.min} tz={tz} />}
+
+          {select && <p className="explorer-flat" role="status">Drag across the part you want to mark, for example one batch.</p>}
+          {marked && !comparing && <div className="explore-marked" role="status"><span><b>{formatDuration(marked.to - marked.from)}</b> {formatMoment(marked.from, tz)} to {formatMoment(marked.to, tz)}</span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => addRuns(marked.from, marked.to)}>Add as a run</button>
+            <button type="button" className="btn btn-sm" onClick={() => { view.go(marked.from, marked.to); setMarked(null); }}>Zoom in</button>
+            <button type="button" className="btn btn-ghost btn-sm btn-icon" aria-label="Forget this part" onClick={() => setMarked(null)}><X size={14} /></button></div>}
+
+          {(state.runs.length > 0 || comparing) && <div className="explore-runs"><div className="explore-runs-head"><h3>Runs</h3>
+            {!comparing && <button type="button" className="btn btn-sm btn-primary" disabled={state.runs.length < 2} title={state.runs.length < 2 ? 'Mark at least two runs' : undefined} onClick={() => { if (state.runs.length * selected.length > MAX_LINES) change({ comparing: true, fields: selected.slice(0, Math.max(1, Math.floor(MAX_LINES / state.runs.length))) }); else change({ comparing: true }); setMarked(null); }}>Compare from the start</button>}</div>
+            {state.runs.map((r, i) => <div key={i} className="explore-run">
+              <input className="input" value={r.name} maxLength={60} aria-label={`Name of run ${i + 1}`} onChange={e => editRun(i, { name: e.target.value })} onBlur={e => { if (!e.target.value.trim()) editRun(i, { name: `Run ${i + 1}` }); }} />
+              <span>{nameOf(r.device)}, {formatMoment(r.from, tz)}, {formatDuration(r.to - r.from)}</span>
+              {!comparing && <button type="button" className="btn btn-sm" onClick={() => { if (!devices.includes(r.device)) change({ devices: [r.device] }); const pad = (r.to - r.from) * 0.1; view.go(r.from - pad, r.to + pad); }}>Show</button>}
+              <button type="button" className="btn btn-ghost btn-sm btn-icon" aria-label={`Remove ${r.name}`} onClick={() => dropRun(i)}><X size={14} /></button></div>)}</div>}
+
+          {flat.length > 0 && !nothing && <p className="explorer-flat">{flat.length > 1 ? `${flat.slice(0, -1).join(', ')} and ${flat[flat.length - 1]} look` : `${flat[0]} looks`} flat because everything shares one scale. <button type="button" className="over-link" onClick={() => change({ normalize: true })}>Normalize</button> or <button type="button" className="over-link" onClick={() => change({ stacked: true })}>stack them</button> to see the changes.</p>}
+
+          {comparing ? <RunFacts runs={state.runs} fields={chosenFields} lines={runLines} tz={tz} />
+            : <Facts lines={lines} period={period.data} stale={period.stale} fields={fields} device={single} alerts={alerts ?? []} tz={tz} table={table} onShow={showMoment} />}
+          <p className="explore-hint">Looking for spectrum, filters or 3D features? They are in the <Link className="over-link" to="/analytics">engineering tools</Link>.</p>
+        </div>
+      </div>
+    </div>
+  );
+}

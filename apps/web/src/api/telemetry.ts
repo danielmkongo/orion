@@ -28,6 +28,10 @@ export const telemetryApi = {
       params: { deviceId, fields: fields.join(','), from: Math.round(from), to: Math.round(to), points }, timeout: 120_000, ...wait,
     }).then(r => r.data),
 
+  /** Where the readings of a device begin and end, and the nearest ones around a moment. */
+  extent: (deviceId: string, around?: number) =>
+    apiClient.get<{ first: number | null; last: number | null; before: number | null; after: number | null }>('/telemetry/extent', { params: { deviceId, around: around && Math.round(around) } }).then(r => r.data),
+
   query: (params: { deviceId?: string; from?: string; to?: string; limit?: number }) =>
     apiClient.get('/telemetry', { params }).then(r => r.data),
 

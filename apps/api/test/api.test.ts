@@ -114,6 +114,48 @@ describe.skipIf(!LOCAL)('api', () => {
     expect(indexes.filter(x => x.expireAfterSeconds != null)).toEqual([]);
   });
 
+  describe('explore', () => {
+    const state = (over = {}) => ({ devices: [device._id], fields: ['level'], runs: [], comparing: false, stacked: false, normalize: false, area: false, span: 3_600_000, ...over });
+    it('says where the readings begin and end, only to people of that workspace', async () => {
+      const d = (await api('POST', '/devices', { token: a.accessToken, body: { name: 'Extent', category: 'water' } })).data, t0 = Date.now() - 300 * 24 * HOUR;
+      const own = await mongoose.connection.collection('devices').findOne({ _id: new mongoose.Types.ObjectId(d._id) });
+      await mongoose.connection.collection('devices').updateOne({ _id: own!._id }, { $set: { timestampFormat: 'utc' } });
+      await mongoose.connection.collection('telemetries').insertMany([0, 1, 200].map(n => ({ deviceId: own!._id, orgId: own!.orgId, timestamp: new Date(t0 + n * 24 * HOUR), fields: { level: n } })));
+      const { data } = await api('GET', `/telemetry/extent?deviceId=${d._id}&around=${t0 + 100 * 24 * HOUR}`, { token: a.accessToken });
+      expect(data).toEqual({ first: t0, last: t0 + 200 * 24 * HOUR, before: t0 + 24 * HOUR, after: t0 + 200 * 24 * HOUR });
+      expect((await api('GET', `/telemetry/extent?deviceId=${d._id}`, { token: b.accessToken })).status).toBe(404);
+      expect((await api('GET', '/telemetry/extent?deviceId=nope', { token: a.accessToken })).status).toBe(400);
+      // Years back, not only the last 400 days.
+      const wide = (await api('GET', `/telemetry/timeseries?deviceId=${d._id}&fields=level&from=${Date.now() - 2000 * 24 * HOUR}&to=${Date.now()}`, { token: a.accessToken })).data;
+      expect(wide.from).toBeLessThan(Date.now() - 1999 * 24 * HOUR); expect(wide.series.level).toHaveLength(3);
+      expect((await api('DELETE', `/devices/${d._id}`, { token: a.accessToken })).status).toBeLessThan(300);
+    });
+    it('keeps a view private until it is shared, and lets only its owner change it', async () => {
+      const made = await api('POST', '/views', { token: a.accessToken, body: { name: ' First batch ', state: state({ secret: 'x', runs: [{ device: device._id, from: 1000, to: 5000, name: 'Batch 1' }, { device: 'bad', from: 1, to: 2 }] }) } });
+      expect(made.status).toBe(201);
+      expect(made.data).toMatchObject({ name: 'First batch', shared: false, mine: true });
+      expect(made.data.state.secret).toBeUndefined(); expect(made.data.state.runs).toHaveLength(1);
+      // Someone else in the same workspace.
+      const me = await mongoose.connection.collection('users').findOne({ email: 'alice@example.com' });
+      const mate = await signUp('mate'); await mongoose.connection.collection('users').updateOne({ email: 'mate@example.com' }, { $set: { orgId: me!.orgId } });
+      const token = (await api('POST', '/auth/login', { body: { email: 'mate@example.com', password: PASSWORD } })).data.accessToken ?? mate.accessToken;
+      const seen = async (t: string) => (await api('GET', '/views', { token: t })).data.data.map((v: any) => v.name);
+      expect(await seen(token)).toEqual([]);
+      expect((await api('PATCH', `/views/${made.data.id}`, { token: a.accessToken, body: { shared: true } })).data.shared).toBe(true);
+      expect(await seen(token)).toEqual(['First batch']);
+      expect(await seen(b.accessToken)).toEqual([]); // another workspace never sees it
+      for (const t of [token, b.accessToken]) {
+        expect((await api('PATCH', `/views/${made.data.id}`, { token: t, body: { name: 'Mine now' } })).status).toBe(404);
+        expect((await api('DELETE', `/views/${made.data.id}`, { token: t })).status).toBe(404);
+      }
+      expect((await api('POST', '/views', { token: a.accessToken, body: { name: 'Empty', state: { devices: [] } } })).status).toBe(400);
+      expect((await api('GET', '/views')).status).toBe(401);
+      expect((await api('DELETE', `/views/${made.data.id}`, { token: a.accessToken })).status).toBe(200);
+      await mongoose.connection.collection('users').deleteOne({ email: 'mate@example.com' });
+      await mongoose.connection.collection('organizations').deleteOne({ name: 'mate org' });
+    });
+  });
+
   describe('exports and insights', () => {
     let id: string;
     const H = 3_600_000;

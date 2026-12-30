@@ -70,7 +70,9 @@ export function useTimeseries(deviceId: string | undefined, fields: string[], ra
   return { ...query, previous: compare ? previous.data : undefined };
 }
 
-export function RangePicker({ value, onChange, ids, tz }: { value: TimeRange; onChange: (r: TimeRange) => void; ids?: string[]; tz: string }) {
+export function RangePicker({ value, onChange, ids, tz, quiet = false }: { value: TimeRange; onChange: (r: TimeRange) => void; ids?: string[]; tz: string;
+  /** Only a button that opens the dates, not a sign that dates are in use. */
+  quiet?: boolean }) {
   const custom = 'from' in value;
   const [draft, setDraft] = useState<{ from: string; to: string } | null>(null);
   const bounds = resolveRange(value);
@@ -86,7 +88,7 @@ export function RangePicker({ value, onChange, ids, tz }: { value: TimeRange; on
           <button key={r.id} type="button" aria-pressed={!custom && value.id === r.id} className={!custom && value.id === r.id ? 'on' : ''}
             onClick={() => { setDraft(null); onChange(preset(r.id)); }}>{r.label}</button>
         ))}
-        <button type="button" aria-pressed={custom} className={custom || draft ? 'on' : ''}
+        <button type="button" aria-pressed={quiet ? !!draft : custom} className={(custom && !quiet) || draft ? 'on' : ''}
           onClick={() => setDraft(draft ? null : { from: toInput(bounds.from, tz), to: toInput(bounds.to, tz) })}>Dates</button>
       </div>
       {draft && (

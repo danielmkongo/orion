@@ -1,6 +1,7 @@
 import React, {
   useState, useRef, useMemo, useEffect, useCallback, useId,
 } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import {
   Activity, X, Download, ChevronDown, Waves, RefreshCw,
@@ -816,8 +817,8 @@ export function AnalyticsPage() {
       {/* ── Header ── */}
       <div className="ph">
         <div>
-          <span className="eyebrow">Signal Intelligence</span>
-          <h1><em>Analytics</em>.</h1>
+          <Link className="over-link" to="/explore">Back to Explore</Link>
+          <h1><em>Engineering tools</em>.</h1>
         </div>
         <div style={{gridColumn:3,display:'flex',alignItems:'flex-end',gap:8,paddingBottom:20,flexWrap:'wrap'}}>
           {loading&&<RefreshCw size={13} style={{animation:'spin 1s linear infinite',color:'hsl(var(--muted-fg))'}}/>}

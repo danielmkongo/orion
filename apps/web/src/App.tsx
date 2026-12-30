@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuthStore } from '@/store/auth.store';
 import { PWAInstallPrompt } from '@/components/ui/PWAInstallPrompt';
 import { AppLayout, PageLoading } from '@/components/layout/AppLayout';
@@ -14,7 +14,6 @@ const DashboardPage = page(() => import('@/pages/DashboardPage'), 'DashboardPage
 const DevicesPage = page(() => import('@/pages/DevicesPage'), 'DevicesPage');
 const DeviceDetailPage = page(() => import('@/pages/DeviceDetailPage'), 'DeviceDetailPage');
 const MapPage = page(() => import('@/pages/MapPage'), 'MapPage');
-const TelemetryPage = page(() => import('@/pages/TelemetryPage'), 'TelemetryPage');
 const AlertsPage = page(() => import('@/pages/AlertsPage'), 'AlertsPage');
 const ControlPage = page(() => import('@/pages/ControlPage'), 'ControlPage');
 const RulesPage = page(() => import('@/pages/RulesPage'), 'RulesPage');
@@ -22,6 +21,7 @@ const OtaPage = page(() => import('@/pages/OtaPage'), 'OtaPage');
 const UsersPage = page(() => import('@/pages/UsersPage'), 'UsersPage');
 const SettingsPage = page(() => import('@/pages/SettingsPage'), 'SettingsPage');
 const ReportsPage = page(() => import('@/pages/ReportsPage'), 'ReportsPage');
+const ExplorePage = page(() => import('@/pages/ExplorePage'), 'ExplorePage');
 const AnalyticsPage = page(() => import('@/pages/AnalyticsPage'), 'AnalyticsPage');
 const ShareViewPage = page(() => import('@/pages/ShareViewPage'), 'ShareViewPage');
 const PagesPage = page(() => import('@/pages/PagesPage'), 'PagesPage');
@@ -40,6 +40,11 @@ function OverseerOnly({ children }: { children: ReactNode }) {
   const allowed = useAuthStore(s => s.user?.isPlatformAdmin);
   if (allowed === undefined) return <PageLoading />; // still asking the server
   return allowed ? <>{children}</> : <Navigate to="/dashboard" replace />;
+}
+
+/** Telemetry became Explore; links and bookmarks made before keep working. */
+function OldTelemetry() {
+  return <Navigate to={`/explore${useLocation().search}`} replace />;
 }
 
 function AdminOnly({ children }: { children: ReactNode }) {
@@ -62,7 +67,8 @@ export default function App() {
             <Route path="devices" element={<DevicesPage />} />
             <Route path="devices/:id" element={<DeviceDetailPage />} />
             <Route path="map" element={<MapPage />} />
-            <Route path="telemetry" element={<TelemetryPage />} />
+            <Route path="explore" element={<ExplorePage />} />
+            <Route path="telemetry" element={<OldTelemetry />} />
             <Route path="alerts" element={<AlertsPage />} />
             <Route path="control" element={<ControlPage />} />
             <Route path="rules" element={<RulesPage />} />

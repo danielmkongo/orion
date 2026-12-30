@@ -22,6 +22,7 @@ import { usersRoutes } from './routes/users.routes.js';
 import { otaRoutes, UPLOADS_DIR } from './routes/ota.routes.js';
 import { orgRoutes } from './routes/org.routes.js';
 import { geofenceRoutes } from './routes/geofence.routes.js';
+import { viewRoutes } from './routes/view.routes.js';
 import { shareRoutes } from './routes/share.routes.js';
 import { pageRoutes } from './routes/page.routes.js';
 import { exportRoutes } from './routes/export.routes.js';
@@ -144,6 +145,7 @@ async function bootstrap() {
     await api.register(otaRoutes);
     await api.register(orgRoutes);
     await api.register(geofenceRoutes);
+    await api.register(viewRoutes);
     await api.register(shareRoutes);
     await api.register(pageRoutes);
     await api.register(exportRoutes);

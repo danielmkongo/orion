@@ -16,6 +16,7 @@ import { Share } from '../models/Share.js';
 import { Page } from '../models/Page.js';
 import { User } from '../models/User.js';
 import { Geofence } from '../models/Geofence.js';
+import { SavedView } from '../models/SavedView.js';
 import { Command } from '../models/Command.js';
 
 export async function orgRoutes(app: FastifyInstance) {
@@ -63,6 +64,7 @@ export async function orgRoutes(app: FastifyInstance) {
       Share.deleteMany({ orgId }),
       Page.deleteMany({ orgId }),
       Geofence.deleteMany({ orgId }),
+      SavedView.deleteMany({ orgId }),
       Command.deleteMany({ orgId }),
       IngestLog.deleteMany({ orgId }),
       Dashboard.deleteMany({ orgId }),

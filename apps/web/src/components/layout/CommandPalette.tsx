@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Moon, Search, Sun, type LucideIcon } from 'lucide-react';
+import { Activity, Bookmark, FlaskConical, Moon, Search, Sun, type LucideIcon } from 'lucide-react';
 import { devicesApi } from '@/api/devices';
+import { viewsApi } from '@/api/views';
 import { getCategoryIconInfo } from '@/lib/utils';
 import { useAuthStore } from '@/store/auth.store';
 import { useUIStore } from '@/store/ui.store';
@@ -34,6 +35,8 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const user = useAuthStore(s => s.user);
   const { data } = useQuery({ queryKey: ['devices', 'palette'], queryFn: () => devicesApi.list({ limit: 500 }), staleTime: 60_000 });
 
+  const { data: views } = useQuery({ queryKey: ['views'], queryFn: viewsApi.list, staleTime: 60_000 });
+
   useEffect(() => () => returnTo.current?.focus?.(), []);
 
   const commands = useMemo<Command[]>(() => {
@@ -46,13 +49,15 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         words: `${d.category} ${d.serialNumber ?? ''} ${(d.tags ?? []).join(' ')} ${d.status}`.toLowerCase(), run: go(`/devices/${d._id}`),
       })),
       { id: 'theme', label: theme === 'dark' ? 'Use the light theme' : 'Use the dark theme', hint: 'Appearance', icon: theme === 'dark' ? Sun : Moon, words: 'mode colour color appearance', run: toggleTheme },
-      ...devices.map(d => ({ id: `chart-${d._id}`, label: `Chart ${d.name}`, hint: 'Telemetry', icon: Activity, words: 'graph telemetry readings', run: go(`/telemetry?device=${d._id}`) })),
+      ...devices.map(d => ({ id: `chart-${d._id}`, label: `Chart ${d.name}`, hint: 'Explore', icon: Activity, words: 'graph telemetry readings explore', run: go(`/explore?device=${d._id}`) })),
+      ...(views ?? []).map(v => ({ id: `view-${v.id}`, label: v.name, hint: v.mine ? 'Saved view' : `Shared by ${v.owner || 'a colleague'}`, icon: Bookmark, words: 'saved view explore', run: go(`/explore?view=${v.id}`) })),
+      { id: '/analytics', label: 'Engineering tools', hint: 'Spectrum, filters and 3D features', icon: FlaskConical, words: 'analytics advanced fft dsp statistics signal', run: go('/analytics') },
     ];
-  }, [data, navigate, user, theme, toggleTheme]);
+  }, [data, views, navigate, user, theme, toggleTheme]);
 
   const results = useMemo(() => {
     const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return commands.filter(c => !c.id.startsWith('chart-')).slice(0, 40);
+    if (!words.length) return commands.filter(c => !c.id.startsWith('chart-') && c.id !== '/analytics').slice(0, 40);
     return commands.map((c, i) => ({ c, i, s: rank(c, words) })).filter(r => r.s !== null)
       .sort((a, b) => a.s! - b.s! || a.i - b.i).slice(0, 40).map(r => r.c);
   }, [commands, text]);
