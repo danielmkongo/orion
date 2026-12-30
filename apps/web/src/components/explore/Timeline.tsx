@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { spreadLabels, useWidth, type ChartMarker } from '@/components/charts/LineChart';
-import { DAY, HOUR, MINUTE, formatDuration, formatMoment, formatTick, formatValue, niceTicks, timeTicks } from '@/components/charts/time';
+import { DAY, HOUR, MINUTE, formatDuration, formatMoment, formatTick, formatValue, niceTicks, silences, silenceWords, timeTicks } from '@/components/charts/time';
 import { elapsed } from './runs';
 import { lastBefore, pickLevel, type Piece, type TileStore } from './tiles';
 import type { TimeView } from './view';
@@ -80,7 +80,12 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
       while (a <= b && pts[a][0] < begin) a++; while (b >= a && pts[b][0] > stop) b--;
       let lo = Infinity, hi = -Infinity;
       for (let i = a; i <= b; i++) { const q = pts[i]; if (q[0] < o + from || q[0] > o + to) continue; lo = Math.min(lo, single ? q[2] : q[1]); hi = Math.max(hi, single ? q[3] : q[1]); }
-      return { l, o, pts, a, b, lo, hi, piece };
+      const segs: Array<[number, number]> = []; let open = a;
+      for (let i = a + 1; i <= b; i++) if (pts[i][0] - pts[i - 1][0] > piece.quiet) { segs.push([open, i - 1]); open = i; }
+      if (b >= a) segs.push([open, b]);
+      // Time that is still loading is not silence.
+      const heard = [...segs.map(([i, j]) => [pts[i][0] - o, pts[j][0] - o] as [number, number]), ...piece.missing.map(([i, j]) => [i - o, j - o] as [number, number])];
+      return { l, o, pts, a, b, lo, hi, piece, segs, heard, quiet: piece.quiet };
     });
     let lo = Math.min(...parts.map(x => x.lo)), hi = Math.max(...parts.map(x => x.hi));
     const any = Number.isFinite(lo);
@@ -115,13 +120,23 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
       g.fillRect(X(r.from), PAD.top, 1.5, p.innerH); g.fillRect(b - 1.5, PAD.top, 1.5, p.innerH);
       g.textAlign = 'left'; if (b - a > 50) g.fillText(r.label, a + 7, PAD.top + 9, b - a - 12);
     }
+    /* time in which nothing arrived */
+    const last = Math.min(to, p.runs ? Math.max(...p.lines.map(l => l.length ?? 0)) : Date.now()), begin = p.runs ? Math.max(from, 0) : from;
+    for (const q of silences(parts, begin, last)) {
+      const a = Math.max(PAD.left, X(q.from)), b = Math.min(edge, X(q.to)); if (b <= a) continue;
+      g.fillStyle = fg; g.globalAlpha = 0.04; g.fillRect(a, PAD.top, b - a, p.innerH); g.globalAlpha = 1;
+      const words = silenceWords(p.runs && q.open ? { from: q.from, to: q.to } : q, b - a, p.innerH, p.tz); if (!words) continue;
+      g.save(); g.translate((a + b) / 2, PAD.top + p.innerH / 2); if (words.upright) g.rotate(-Math.PI / 2);
+      g.fillStyle = dim; g.textAlign = 'center'; g.fillText(q.open === 'start' && !p.runs && q.to > view.min + MINUTE ? 'No signal' : words.text, 0, 0); g.restore();
+    }
     /* time that is still loading */
     const holes = parts.flatMap(x => x.piece.missing.map(([a, b]) => [Math.max(from, a - x.o), Math.min(to, b - x.o, x.l.length ?? Infinity)] as const)).filter(([a, b]) => b > a);
     if (holes.length) {
       const a = X(Math.max(Math.min(...holes.map(h => h[0])), p.runs ? 0 : view.min)), b = X(Math.max(...holes.map(h => h[1])));
       if (b - a > 2) {
         g.fillStyle = fg; g.globalAlpha = 0.045; g.fillRect(a, PAD.top, b - a, p.innerH); g.globalAlpha = 1;
-        if (b - a > 130) { g.fillStyle = dim; g.textAlign = 'center'; g.fillText(parts.some(x => x.piece.failed) ? 'Could not load this part. Trying again' : 'Loading readings', (Math.max(a, PAD.left) + Math.min(b, edge)) / 2, PAD.top + p.innerH / 2); }
+        // Words only where there is nothing else to look at: they must not cover readings while scrolling.
+        if (b - a > p.innerW * 0.9 || parts.some(x => x.piece.failed)) { g.fillStyle = dim; g.textAlign = 'center'; g.fillText(parts.some(x => x.piece.failed) ? 'Could not load this part. Trying again' : 'Loading readings', (Math.max(a, PAD.left) + Math.min(b, edge)) / 2, PAD.top + p.innerH / 2); }
       }
     }
 
@@ -139,14 +154,7 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
     for (const x of parts) {
       const Y = yOf(x), color = ink(x.l.color), ahead = lead === x.l.id;
       g.globalAlpha = !lead || ahead ? 1 : 0.16; g.strokeStyle = g.fillStyle = color;
-      const segs: Array<[number, number]> = []; let open = x.a;
-      for (let i = x.a + 1; i <= x.b; i++) if (x.pts[i][0] - x.pts[i - 1][0] > x.piece.quiet) {
-        segs.push([open, i - 1]);
-        if (single) { const a = X(x.pts[i - 1][0] - x.o), b = X(x.pts[i][0] - x.o); g.save(); g.fillStyle = fg; g.globalAlpha = 0.04; g.fillRect(a, PAD.top, b - a, p.innerH); if (b - a > 110) { g.globalAlpha = 1; g.fillStyle = dim; g.textAlign = 'center'; g.fillText(`Silent for ${formatDuration(x.pts[i][0] - x.pts[i - 1][0])}`, (Math.max(a, PAD.left) + Math.min(b, edge)) / 2, base - 12); } g.restore(); }
-        open = i;
-      }
-      if (x.b >= x.a) segs.push([open, x.b]);
-      for (const [a, b] of segs) {
+      for (const [a, b] of x.segs) {
         if (a === b) { g.beginPath(); g.arc(X(x.pts[a][0] - x.o), Y(x.pts[a][1]), 3, 0, 7); g.fill(); continue; }
         if (single || ahead) { // lowest to highest inside each point
           const keep = g.globalAlpha; g.globalAlpha = 0.18; g.beginPath();
@@ -191,12 +199,14 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
     // Drawing again must not make React draw again, or the two would keep each other busy.
     const same = c == null || m.drag ? '' : `${c}|${from}|${to}|${lead}|${store.version}|${W}|${p.lines.map(l => l.id + l.color)}`;
     const news = same !== m.tip; m.tip = same;
-    if (news && (c == null || m.drag || !(first || p.markers.length))) setTip(null);
+    const silent = c == null ? [] : parts.filter((x, i) => !read[i] && silences([x], begin, last).some(q => c > q.from && c < q.to)).map(x => x.l.label);
+    if (news && (c == null || m.drag || !(first || silent.length || p.markers.length))) setTip(null);
     else if (news && c != null) {
-      const here = p.markers.filter(k => Math.abs(k.ts - c) <= span / 80).slice(0, 3).map(k => k.label).join('. ');
+      const here = p.markers.filter(k => Math.abs(k.ts - c) <= span / 80).slice(0, 3).map(k => k.label);
+      if (silent.length) here.unshift(silent.length === parts.length ? 'No signal' : `No signal: ${silent.slice(0, 3).join(', ')}${silent.length > 3 ? ` and ${silent.length - 3} more` : ''}`);
       const order = parts.map((x, i) => ({ x, r: read[i] })).filter(o => o.r).sort((a, b) => a.r!.y - b.r!.y);
       const shown = lead && order.length > 8 ? [...order.filter(o => o.x.l.id === lead), ...order.filter(o => o.x.l.id !== lead)].slice(0, 8) : order;
-      setTip(order.length || here ? { t: first ? first.q[0] - parts[read.indexOf(first)].o : c, x: first ? first.x : X(c), note: here, rows: shown.map(({ x, r }) => ({ line: x.l, v: r!.q[1], lo: r!.q[2], hi: r!.q[3], range: x.hi - x.lo, at: r!.q[0] })) } : null);
+      setTip(order.length || here.length ? { t: first ? first.q[0] - parts[read.indexOf(first)].o : c, x: first ? first.x : X(c), note: here.join('. '), rows: shown.map(({ x, r }) => ({ line: x.l, v: r!.q[1], lo: r!.q[2], hi: r!.q[3], range: x.hi - x.lo, at: r!.q[0] })) } : null);
     }
     m.near = lead;
     if (easing) again(); else if (settling) setTimeout(again, 130);

@@ -1,19 +1,34 @@
-import { useEffect, useRef, type PointerEvent } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type PointerEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { telemetryApi } from '@/api/telemetry';
 import { useWidth } from '@/components/charts/LineChart';
-import { DAY, dtf } from '@/components/charts/time';
+import { DAY, dtf, formatDuration, formatMoment } from '@/components/charts/time';
 import type { TimeLine } from './Timeline';
+import type { TileStore } from './tiles';
 import type { TimeView } from './view';
 
+/** The dates on screen, following every step of a scroll. Written straight to the page, so scrolling stays smooth. */
+export function Showing({ view, tz }: { view: TimeView; tz: string }) {
+  const text = useRef<HTMLElement>(null), length = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const write = () => {
+      if (text.current) text.current.textContent = `${formatMoment(view.from, tz)} to ${view.live ? 'now' : formatMoment(view.to, tz)}`;
+      if (length.current) length.current.textContent = formatDuration(view.span);
+    };
+    write(); return view.subscribe(write);
+  }, [view, tz]);
+  return <p className="explore-showing">On screen <b ref={text} /> <span ref={length} /></p>;
+}
+
 /** All the readings there are, small, with the part on screen marked. Drag the mark, or press anywhere, to go there. */
-export function Overview({ line, view, min, tz }: { line?: TimeLine; view: TimeView; min: number; tz: string }) {
+export function Overview({ line, store, view, min, tz }: { line?: TimeLine; store: TileStore; view: TimeView; min: number; tz: string }) {
   const box = useRef<HTMLDivElement>(null), mark = useRef<HTMLDivElement>(null), width = useWidth(box);
   const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 3_600_000; // the whole picture is worth fetching once an hour
   const { data } = useQuery({
     queryKey: ['explore-overview', line?.device, line?.field, min, hour], enabled: !!line && Number.isFinite(min),
     queryFn: () => telemetryApi.timeseries(line!.device, [line!.field], min, Date.now(), 600), staleTime: Infinity, placeholderData: p => p,
   });
+  const loading = useSyncExternalStore(store.subscribe, () => store.loading);
   const span = Math.max(1, Date.now() - min);
   useEffect(() => {
     const place = () => {
@@ -44,7 +59,7 @@ export function Overview({ line, view, min, tz }: { line?: TimeLine; view: TimeV
         <svg width={width} height={34} aria-hidden="true"><path d={d} fill="none" stroke="currentColor" strokeWidth={1} /></svg>
         <div ref={mark} className="overview-mark" />
       </div>
-      <div className="overview-ends"><span>{day(min)}</span><span>All readings</span><span>Now</span></div>
+      <div className="overview-ends"><span>{day(min)}</span><span role="status" className={loading ? 'is-loading' : ''}>{loading ? 'Loading readings' : 'All readings'}</span><span>Now</span></div>
     </div>
   );
 }

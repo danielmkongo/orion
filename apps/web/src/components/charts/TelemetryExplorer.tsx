@@ -245,7 +245,7 @@ export function TelemetryExplorer({
     return Number.isFinite(t) && t - data.from > (data.to - data.from) * 0.08 ? t : null;
   }, [data, series, compare]);
   const chart = data && !nothing && {
-    from: first == null ? data.from : Math.max(data.from, first - (data.to - first) * 0.02), to: data.to, bucketMs: data.bucketMs, displayTz: tz, showArea, markers,
+    from: first == null ? data.from : Math.max(data.from, first - (data.to - first) * 0.02), to: data.to, bucketMs: data.bucketMs, displayTz: tz, showArea, markers, whole: true,
     onZoom: (from: number, to: number) => { setBefore(b => b ?? range); go({ id: 'custom', from, to }); },
     onReset: () => (before ? zoomOut() : back()),
   };

@@ -13,7 +13,7 @@ import { dashes, distinctColors, fieldColors, seriesColor } from '@/components/c
 import { DAY, HOUR, MINUTE, RANGES, findAnomalies, formatDuration, formatMoment, formatValue } from '@/components/charts/time';
 import { Working } from '@/components/Working';
 import { Facts, RunFacts, usePeriod } from '@/components/explore/Facts';
-import { Overview } from '@/components/explore/Overview';
+import { Overview, Showing } from '@/components/explore/Overview';
 import { Timeline, type TimeLine } from '@/components/explore/Timeline';
 import { ViewsMenu } from '@/components/explore/ViewsMenu';
 import type { Run } from '@/components/explore/runs';
@@ -27,7 +27,7 @@ import { getCategoryIconInfo, timeAgo } from '@/lib/utils';
 
 const MAX_DEVICES = 8, MAX_LINES = 20, MAX_RUNS = 8;
 const SPANS = [...RANGES, { id: '1y', label: '1Y', ms: 365 * DAY }];
-const KEPT = 'orion_explore';
+const KEPT = 'orion_explore', TABLE = 'orion_explore_table'; // the table is open until someone closes it, and then stays closed
 const EMPTY: ExploreState = { devices: [], fields: [], runs: [], comparing: false, stacked: false, normalize: false, area: false, span: DAY };
 
 /** `/explore?device=…`, or the whole picture as made by Copy link: `devices`, `fields`, `from` and `to`. */
@@ -76,7 +76,7 @@ function Explore({ start, opened, notice, onOpen }: { start: ExploreState; opene
   const [state, setState] = useState(start);
   const [saved, setSaved] = useState(opened);
   const change = useCallback((next: Partial<ExploreState>) => setState(s => ({ ...s, ...next })), []);
-  const [filter, setFilter] = useState(''), [table, setTable] = useState(false), [unusual, setUnusual] = useState(false);
+  const [filter, setFilter] = useState(''), [table, setTable] = useState(() => { try { return localStorage.getItem(TABLE) !== 'off'; } catch { return true; } }), [unusual, setUnusual] = useState(false);
   const [pinned, setPinned] = useState<string | null>(null), [pointed, setPointed] = useState<string | null>(null);
   const [select, setSelect] = useState(false), [marked, setMarked] = useState<{ from: number; to: number } | null>(null);
   const remembered = useRef<Record<string, string[]>>({}); // parameters last chosen for each device
@@ -218,7 +218,9 @@ function Explore({ start, opened, notice, onOpen }: { start: ExploreState; opene
   };
 
   const shown = all.filter(d => d.name.toLowerCase().includes(filter.trim().toLowerCase()));
-  const loading = !comparing && devices.length > 0 && (!latest.ready || selected.length > 0 && !Object.values(period.data).some(Boolean));
+  // The card covers the graph, so it is only for the very first readings. After that a note below the graph is enough.
+  const blank = useSyncExternalStore(store.subscribe, () => store.loading && !lines.some(l => store.has(l.device, l.field)));
+  const loading = !comparing && devices.length > 0 && (!latest.ready || lines.length > 0 && blank);
   const graph = { view: active, store, tz, normalize: state.normalize, area: state.area, runs: comparing, markers, areas: comparing ? [] : areas, front, select, onSelect: comparing ? undefined : (from: number, to: number) => { setMarked({ from, to }); setSelect(false); } };
   const height = Math.max(380, Math.min(560, 200 + drawn.length * 18));
 
@@ -256,6 +258,7 @@ function Explore({ start, opened, notice, onOpen }: { start: ExploreState; opene
         </aside>
 
         <div style={{ minWidth: 0 }}>
+          {single && !comparing && fields.length > 0 && (() => { const seen = all.find(d => d._id === single)?.lastSeenAt; return <p className="explore-showing">Newest reading <b>{seen ? timeAgo(seen) : 'none yet'}</b></p>; })()}
           {fields.length > 0 && <div className="telemetry-fields" role="group" aria-label="Parameters">{fields.map(f => {
             const isOn = selected.includes(f.key), v = single ? latest.values[single]?.[f.key] : undefined;
             return <button key={f.key} type="button" aria-pressed={isOn} className={isOn ? 'is-on' : ''} onClick={() => toggle(f.key)}>
@@ -281,7 +284,7 @@ function Explore({ start, opened, notice, onOpen }: { start: ExploreState; opene
               {!comparing && <>
                 <button type="button" className={`btn btn-sm ${select ? 'btn-on' : ''}`} aria-pressed={select} onClick={() => { setSelect(v => !v); setMarked(null); }} title="Drag across the graph to mark a part. Holding Shift does the same."><SquareDashedMousePointer size={13} /> Mark a part</button>
                 <button type="button" className={`btn btn-sm ${unusual ? 'btn-on' : ''}`} aria-pressed={unusual} onClick={() => setUnusual(v => !v)} title="Mark readings that do not fit their surroundings"><Radar size={13} /> Unusual</button>
-                <button type="button" className={`btn btn-sm ${table ? 'btn-on' : ''}`} aria-pressed={table} onClick={() => setTable(v => !v)}><Table2 size={13} /> Table</button>
+                <button type="button" className={`btn btn-sm ${table ? 'btn-on' : ''}`} aria-pressed={table} onClick={() => { setTable(!table); try { localStorage.setItem(TABLE, table ? 'off' : 'on'); } catch { /* private window */ } }}><Table2 size={13} /> Table</button>
                 {devices.length > 0 && <Link className="btn btn-sm" to={reportLink(devices, { id: 'custom', from: rest.from, to: rest.to }, selected)}><Download size={13} /> Export</Link>}
               </>}
               {drawn.length > 1 && <div className="seg" role="group" aria-label="Graph layout">
@@ -299,6 +302,7 @@ function Explore({ start, opened, notice, onOpen }: { start: ExploreState; opene
             <button key={l.id} type="button" aria-pressed={pinned === l.id} className={pinned === l.id ? 'on' : ''} title={pinned === l.id ? 'Show all equally' : `Keep ${l.label} in front`} onClick={() => setPinned(p => (p === l.id ? null : l.id))}
               onPointerEnter={() => setPointed(l.id)} onPointerLeave={() => setPointed(null)} onFocus={() => setPointed(l.id)} onBlur={() => setPointed(null)}><i style={{ background: l.color }} />{l.label}{l.unit && <small>{l.unit}</small>}</button>))}</div>}
 
+          {!comparing && drawn.length > 0 && <Showing view={view} tz={tz} />}
           <div className="explore-plot">
             {loading && <Working title="Loading the graph" />}
             {!drawn.length ? <div className="explorer-empty" style={{ height: 380 }}><span>{!all.length && !isLoading ? 'Add a device to see its readings here' : loading || isLoading ? '' : comparing ? 'These runs have none of the chosen parameters' : 'This device has not sent any readings yet'}</span></div>
@@ -310,7 +314,7 @@ function Explore({ start, opened, notice, onOpen }: { start: ExploreState; opene
               {near?.before != null && <button type="button" className="btn btn-sm btn-primary" onClick={() => view.go(near.before! - view.span * 0.95, near.before! + view.span * 0.05)}>Earlier: {formatMoment(near.before, tz)}</button>}
               {near?.after != null && <button type="button" className="btn btn-sm" onClick={() => view.go(near.after! - view.span * 0.05, near.after! + view.span * 0.95)}>Later: {formatMoment(near.after, tz)}</button>}</div>}
           </div>
-          {!comparing && extents.min != null && <Overview line={lines[0]} view={view} min={extents.min} tz={tz} />}
+          {!comparing && extents.min != null && <Overview line={lines[0]} store={store} view={view} min={extents.min} tz={tz} />}
 
           {select && <p className="explorer-flat" role="status">Drag across the part you want to mark, for example one batch.</p>}
           {marked && !comparing && <div className="explore-marked" role="status"><span><b>{formatDuration(marked.to - marked.from)}</b> {formatMoment(marked.from, tz)} to {formatMoment(marked.to, tz)}</span>

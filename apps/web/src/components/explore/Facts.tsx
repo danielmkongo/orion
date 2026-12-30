@@ -45,12 +45,14 @@ export function Facts({ lines, period, stale, fields, device, alerts, tz, table,
   }, [table, lines, period]);
   const some = lines.some(l => period[l.device]?.stats[l.field]);
   if (!some) return null;
+  const window = lines.map(l => period[l.device]).find(Boolean)!;
   return (
     <div className={stale ? 'facts is-stale' : 'facts'} aria-busy={stale}>
+      <p className="explore-showing">Figures for <b>{formatMoment(window.from, tz)} to {formatMoment(window.to, tz)}</b> <span>the part on screen</span></p>
       <div className="explorer-stats">{lines.map(l => {
         const s = period[l.device]?.stats[l.field], spread = s ? s.max - s.min : 0;
         return <div key={l.id} className="explorer-stat"><div className="explorer-stat-name"><Key line={l} />{l.label}</div>
-          {s ? <dl><div><dt>Latest</dt><dd>{formatValue(s.last, spread)} <small>{l.unit}</small></dd></div><div><dt>Average</dt><dd>{formatValue(s.avg, spread)}</dd></div><div><dt>Lowest</dt><dd>{formatValue(s.min, spread)}</dd></div><div><dt>Highest</dt><dd>{formatValue(s.max, spread)}</dd></div></dl> : <span className="faint">No readings here</span>}</div>;
+          {s ? <dl><div><dt>Last</dt><dd>{formatValue(s.last, spread)} <small>{l.unit}</small></dd></div><div><dt>Average</dt><dd>{formatValue(s.avg, spread)}</dd></div><div><dt>Lowest</dt><dd>{formatValue(s.min, spread)}</dd></div><div><dt>Highest</dt><dd>{formatValue(s.max, spread)}</dd></div></dl> : <span className="faint">No readings here</span>}</div>;
       })}</div>
       {data && <p className="explorer-story">{drawn.slice(0, 2).map(d => describeSeries(d.field, d.points, data.bucketMs, data, undefined, tz)).filter(Boolean).join(' ')}</p>}
       {replies.length > 0 && <div className="explorer-asks" role="group" aria-label="Ask about this data">{replies.map(r => <button key={r.ask} type="button" className={`btn btn-sm ${asked === r.ask ? 'btn-on' : ''}`} aria-pressed={asked === r.ask} onClick={() => { setAsked(asked === r.ask ? null : r.ask); if (r.needsBefore) setWantBefore(true); }}>{r.ask}</button>)}</div>}

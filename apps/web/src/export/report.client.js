@@ -72,6 +72,20 @@
     return out;
   }
   const PAD = 46;
+  /** Time in which nothing arrived, shaded and named, so nobody takes the empty place for part of the graph. */
+  function silence(d, X, from, to, hh) {
+    const first = d.t[0], last = d.t[d.t.length - 1], until = Math.min(to, R.created), all = d.gaps.map(([a, b]) => [a, b, `No signal for ${long(b - a)}`, 'No signal']);
+    if (first - from > d.quiet) all.push([from, first, 'No readings', 'No readings']);
+    if (until - last > d.quiet) all.push([last, until, `No signal since ${moment(last)}`, 'No signal']);
+    let out = '';
+    for (const [a, b, full, brief] of all) {
+      if (b <= from || a >= to) continue;
+      const x = X(Math.max(a, from)), w = Math.max(1, X(Math.min(b, to)) - x), cx = x + w / 2, cy = 6 + (hh - 28) / 2;
+      const words = w >= full.length * 6 + 14 ? full : w >= 66 || (w >= 15 && hh >= 98) ? brief : '';
+      out += `<g><title>${esc(full)}</title><rect x="${x}" y="6" width="${w}" height="${hh - 28}" fill="var(--soft)"/>${words ? `<text x="${cx}" y="${cy + 4}" text-anchor="middle"${w < 66 ? ` transform="rotate(-90 ${cx} ${cy})"` : ''}>${esc(words)}</text>` : ''}</g>`;
+    }
+    return out;
+  }
   /** One lane. Each pixel column keeps its lowest and highest reading, so no spike is lost at any zoom. */
   function chart(d, fd, w, hh, win) {
     const { from, to } = win, a = Math.max(0, at(d.t, from)), b = Math.min(d.t.length - 1, at(d.t, to) + 1);
@@ -98,7 +112,7 @@
     }
     let end = 0;
     for (const [t, name] of timeTicks(from, to, w / 78)) { const x = X(t); if (x - end < 44 || x > w - 26) continue; end = x; out += `<text x="${x}" y="${hh - 4}" text-anchor="middle">${esc(name)}</text>`; }
-    for (const [x, y] of d.gaps) if (y > from && x < to) out += `<rect x="${X(Math.max(x, from))}" y="6" width="${Math.max(1, X(Math.min(y, to)) - X(Math.max(x, from)))}" height="${hh - 28}" fill="var(--soft)"/>`;
+    out += silence(d, X, from, to, hh);
     for (const s of segs) {
       const line = s.map(p => `${p.x} ${Y(p.s / p.n).toFixed(1)}`);
       if (s.some(p => p.hi > p.lo)) out += `<path d="M${s.map(p => `${p.x} ${Y(p.hi).toFixed(1)}`).join('L')}L${[...s].reverse().map(p => `${p.x} ${Y(p.lo).toFixed(1)}`).join('L')}Z" fill="${fd.ink}" fill-opacity=".22"/>`;
@@ -121,7 +135,7 @@
     let out = '', end = 0;
     for (const v of valueTicks(L, H, 6)) if (!share || (v >= 0 && v <= 100)) out += `<line x1="${PAD}" x2="${w - 8}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${PAD - 7}" y="${y(v) + 4}" text-anchor="end">${share ? `${v}%` : value(v, H - L)}</text>`;
     for (const [t, name] of timeTicks(from, to, w / 78)) { const x = X(t); if (x - end < 44 || x > w - 26) continue; end = x; out += `<text x="${x}" y="${hh - 4}" text-anchor="middle">${esc(name)}</text>`; }
-    for (const [x, z] of d.gaps) if (z > from && x < to) out += `<rect x="${X(Math.max(x, from))}" y="6" width="${Math.max(1, X(Math.min(z, to)) - X(Math.max(x, from)))}" height="${hh - 28}" fill="var(--soft)"/>`;
+    out += silence(d, X, from, to, hh);
     fds.forEach((fd, n) => {
       const cols = new Map();
       for (let i = a; i <= b; i++) { if (fd.v[i] == null) continue; const x = Math.round(X(d.t[i])), c = cols.get(x); if (c) { c.s += fd.v[i]; c.n++; c.t2 = d.t[i]; } else cols.set(x, { x, s: fd.v[i], n: 1, t: d.t[i], t2: d.t[i] }); }
@@ -197,11 +211,11 @@
       const heard = new Set(d.t.map(t => Math.min(n - 1, Math.floor((t - R.from) / cell)))), first = Math.max(0, Math.min(n - 1, Math.floor((Math.min(d.device.since, d.t[0] ?? Infinity) - R.from) / cell))), y = 4 + r * rh;
       const pct = heard.size / (n - first) * 100; score.push(pct);
       out += `<text x="0" y="${y + 14}" style="font-size:12px;fill:var(--ink)">${esc(d.device.name.length > 26 ? `${d.device.name.slice(0, 25)}…` : d.device.name)}</text>`;
-      for (let i = first; i < n; i++) out += `<rect x="${(180 + i * cw).toFixed(1)}" y="${y}" width="${Math.max(0.6, cw - (cw > 4 ? 1 : 0)).toFixed(1)}" height="19" fill="var(--${heard.has(i) ? 'ink' : 'soft'})" ${heard.has(i) ? 'fill-opacity=".72"' : ''}><title>${esc(moment(R.from + i * cell))}: ${heard.has(i) ? 'reporting' : 'silent'}</title></rect>`;
+      for (let i = first; i < n; i++) out += `<rect x="${(180 + i * cw).toFixed(1)}" y="${y}" width="${Math.max(0.6, cw - (cw > 4 ? 1 : 0)).toFixed(1)}" height="19" fill="var(--${heard.has(i) ? 'ink' : 'soft'})" ${heard.has(i) ? 'fill-opacity=".72"' : ''}><title>${esc(moment(R.from + i * cell))}: ${heard.has(i) ? 'reporting' : 'no signal'}</title></rect>`;
       out += `<text x="${W}" y="${y + 14}" text-anchor="end" style="font-size:13px;fill:var(--ink)">${pct >= 99.95 ? 100 : pct.toFixed(1)}%</text>`;
     });
     const H = 8 + devices.length * rh, s = svg(W, H + 14, `${out}<text x="180" y="${H + 10}">${esc(moment(R.from))}</text><text x="${W - 80}" y="${H + 10}" text-anchor="end">${esc(moment(end))}</text>`); s.removeAttribute('height'); s.style.minWidth = '560px';
-    return h('section', { class: 'part' }, h('h2', { text: devices.length > 1 ? 'Who was reporting' : 'When it was reporting' }), h('p', { class: 'dim', text: `Each block is ${long(cell)}. Dark means at least one reading arrived; the figure is the share of blocks with data.` }), h('div', { class: 'scroll' }, s));
+    return h('section', { class: 'part' }, h('h2', { text: devices.length > 1 ? 'Who was reporting' : 'When it was reporting' }), h('p', { class: 'dim', text: `Each block is ${long(cell)}. Dark means at least one reading arrived, light means no signal; the figure is the share of blocks with data.` }), h('div', { class: 'scroll' }, s));
   }
 
   /* ── the same measurement on several devices ── */
@@ -279,7 +293,7 @@
     const kinds = new Map(); for (const a of d.alerts) { const k = kinds.get(a.title); if (k) k.n++; else kinds.set(a.title, { a, n: 1 }); }
     for (const { a, n } of [...kinds.values()].slice(0, 4)) out.push({ t: a.t, tone: a.severity === 'info' || a.severity === 'warning' ? 'warn' : 'bad', text: `${a.title}${n > 1 ? `, ${n} times` : ''}` });
     const g = d.gaps.reduce((x, y) => (!x || y[1] - y[0] > x[1] - x[0] ? y : x), null);
-    if (g) out.push({ t: g[0], tone: 'warn', text: `Silent for ${long(g[1] - g[0])}` });
+    if (g) out.push({ t: g[0], tone: 'warn', text: `No signal for ${long(g[1] - g[0])}` });
     for (const fd of d.fields.filter(x => x.spread).slice(0, 3)) out.push({ t: d.t[fd.max], text: `${fd.label} peaked at ${value(fd.hi[fd.max], fd.spread)}${fd.unit ? ` ${fd.unit}` : ''}` });
     return out.slice(0, 8);
   }
@@ -467,7 +481,7 @@
       }
       let i = at(l.d.t, head); while (i > 0 && l.fd.v[i] == null) i--;
       const old = i < 0 || head - l.d.t[i] > l.d.quiet, v = i < 0 ? null : l.fd.v[i];
-      l.now.replaceChildren(old ? '–' : value(v, l.fd.spread), h('small', { text: old ? ' silent' : ` ${l.fd.unit}` }));
+      l.now.replaceChildren(old ? '–' : value(v, l.fd.spread), h('small', { text: old ? ' no signal' : ` ${l.fd.unit}` }));
       if (!l.cross) continue;
       const inside = head >= view.from && head <= view.to;
       l.cross.style.display = inside ? '' : 'none';

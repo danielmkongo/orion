@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import {
-  formatDuration, formatMoment, formatTick, formatValue, nearest, niceTicks, splitGaps, timeTicks, wallToUtc,
+  formatDuration, formatMoment, formatTick, formatValue, nearest, niceTicks, silences, silenceWords, splitGaps, timeTicks, wallToUtc,
   HOUR, type Point,
 } from './time';
 import { dashes, distinctColors, seriesColor } from './colors';
@@ -59,6 +59,8 @@ export interface LineChartProps {
   names?: boolean;
   /** Line to bring forward, by position. Without it the line under the pointer comes forward. */
   focus?: number | null;
+  /** The data covers the whole window, so an empty start or end is silence too. */
+  whole?: boolean;
 }
 
 /** Spread labels so none overlap, moving each as little as possible while staying inside the plot. */
@@ -104,7 +106,7 @@ const LABEL_GAP = 16;
 
 export function LineChart({
   series, height = 260, showArea = false, normalize = false, theme, storedTz, displayTz, clockOffsetMin = 0,
-  from, to, bucketMs = 0, markers = [], onZoom, onReset, hoverTs, onHover, showXAxis = true, label, names = true, focus,
+  from, to, bucketMs = 0, markers = [], onZoom, onReset, hoverTs, onHover, showXAxis = true, label, names = true, focus, whole = false,
 }: LineChartProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const width = useWidth(wrap);
@@ -218,7 +220,10 @@ export function LineChart({
   const endY = spreadLabels(ends.map(e => e.y), LABEL_GAP, PAD.top + 4, PAD.top + innerH - 4);
 
   const snapped = readings.find(r => r.point)?.point?.ts ?? cursor;
-  const gap = cursor == null ? null : lines[0]?.gaps.find(g => cursor > g.from && cursor < g.to);
+  // Before the first and after the last reading only counts as silence when the caller has asked for the whole window.
+  const silent = silences(lines.map(l => ({ heard: l.segments.map(s => [s[0].ts, s[s.length - 1].ts] as [number, number]), quiet: l.quiet })), x0, Math.min(x1, Date.now())).filter(s => whole || !s.open);
+  const gap = cursor == null ? null : silent.find(g => cursor > g.from && cursor < g.to);
+  const missing = cursor == null || gap ? [] : lines.filter((l, i) => !readings[i].point && l.gaps.some(g => cursor > g.from && cursor < g.to));
   const markerHere = cursor == null ? [] : markers.filter(m => Math.abs(m.ts - cursor) <= (x1 - x0) / 80);
 
   const toTime = (e: { clientX: number }) => {
@@ -297,9 +302,11 @@ export function LineChart({
           <line x1={PAD.left} x2={PAD.left + innerW} y1={PAD.top + innerH} y2={PAD.top + innerH} className="chart-axis" />
 
           <g clipPath={`url(#${clip})`}>
-            {lines.length === 1 && lines[0].gaps.map(g => (
-              <rect key={g.from} x={x(g.from)} width={Math.max(0, x(g.to) - x(g.from))} y={PAD.top} height={innerH} className="chart-gap" />
-            ))}
+            {silent.map(g => {
+              const a = Math.max(PAD.left, x(g.from)), b = Math.min(PAD.left + innerW, x(g.to)), words = silenceWords(g, b - a, innerH, tz), mx = (a + b) / 2, my = PAD.top + innerH / 2;
+              return <g key={g.from}><rect x={a} width={Math.max(0, b - a)} y={PAD.top} height={innerH} className="chart-gap" />
+                {words && <text x={mx} y={my} dy="0.32em" textAnchor="middle" className="chart-tick" transform={words.upright ? `rotate(-90 ${mx} ${my})` : undefined}>{words.text}</text>}</g>;
+            })}
             {paths.map((p, i) => (
               <g key={lines[i].name + i} className="chart-line" style={{ color: lines[i].color, opacity: fade(i) }}>
                 {p.areas.map((d, k) => <path key={`a${k}`} d={d} fill="currentColor" opacity={0.1} />)}
@@ -345,7 +352,7 @@ export function LineChart({
 
       {ownZoom && <button type="button" className="btn btn-sm btn-primary chart-reset" onClick={reset}>Zoom out</button>}
 
-      {cursor != null && !drag && width > 0 && (readings.some(r => r.point) || gap || markerHere.length > 0) && (
+      {cursor != null && !drag && width > 0 && (readings.some(r => r.point) || gap || missing.length > 0 || markerHere.length > 0) && (
         <div className="chart-tip" role="status" style={tipLeft ? { right: width - cursorX + 14 } : { left: cursorX + 14 }}>
           <div className="chart-tip-time">{formatMoment(snapped!, tz, x1 - x0 < 6 * HOUR)}</div>
           {inOrder.map(r => r.point && (
@@ -359,7 +366,8 @@ export function LineChart({
               {r.before != null && <em>was {formatValue(r.before, r.range)} one period earlier</em>}
             </div>
           ))}
-          {gap && <div className="chart-tip-note">No data for {formatDuration(gap.to - gap.from)}</div>}
+          {gap && <div className="chart-tip-note">{silenceWords(gap, Infinity, 0, tz)!.text}</div>}
+          {missing.length > 0 && <div className="chart-tip-note">No signal: {missing.slice(0, 3).map(l => l.name).join(', ')}{missing.length > 3 ? ` and ${missing.length - 3} more` : ''}</div>}
           {markerHere.slice(0, 3).map((m, i) => <div key={i} className="chart-tip-note">{m.label}</div>)}
         </div>
       )}

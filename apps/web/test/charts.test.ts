@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DAY, HOUR, MINUTE, RANGES, fromInput, preset, rangeSpan, resolveRange, splitGaps, timeTicks, toInput, findAnomalies, niceTicks } from '../src/components/charts/time';
+import { DAY, HOUR, MINUTE, RANGES, fromInput, preset, rangeSpan, resolveRange, silences, silenceWords, splitGaps, timeTicks, toInput, findAnomalies, niceTicks } from '../src/components/charts/time';
 import { distance, parseCoordinates, readLocation, zoneRing } from '../src/lib/geo';
 
 const NOW = Date.UTC(2026, 5, 15, 12, 34, 56);
@@ -72,5 +72,27 @@ describe('places', () => {
     expect(parseCoordinates('Dar es Salaam')).toBeNull();
     expect(parseCoordinates('95, 10')).toBeNull();
     expect(readLocation(null)).toBeNull();
+  });
+});
+
+describe('empty places on a graph', () => {
+  const line = (...heard: Array<[number, number]>) => ({ heard, quiet: HOUR });
+  it('names a silence only where every line is silent', () => {
+    expect(silences([line([0, 10 * HOUR], [20 * HOUR, 30 * HOUR])], 0, 30 * HOUR)).toEqual([{ from: 10 * HOUR, to: 20 * HOUR }]);
+    expect(silences([line([0, 10 * HOUR], [20 * HOUR, 30 * HOUR]), line([0, 30 * HOUR])], 0, 30 * HOUR)).toEqual([]);
+    expect(silences([line([0, 10 * HOUR], [20 * HOUR, 30 * HOUR]), line([0, 15 * HOUR], [18 * HOUR, 30 * HOUR])], 0, 30 * HOUR)).toEqual([{ from: 15 * HOUR, to: 18 * HOUR }]);
+  });
+  it('knows the time before the first and after the last reading, but not an ordinary wait', () => {
+    expect(silences([line([5 * HOUR, 10 * HOUR])], 0, 20 * HOUR).map(s => s.open)).toEqual(['start', 'end']);
+    expect(silences([line([0.5 * HOUR, 10 * HOUR])], 0, 10.5 * HOUR)).toEqual([]);
+    expect(silences([line()], 0, HOUR)).toEqual([]);
+  });
+  it('writes as much as fits', () => {
+    const s = { from: NOW, to: NOW + 6 * DAY }, w = (px: number, room = 200) => silenceWords(s, px, room, 'UTC');
+    expect(w(300)).toEqual({ text: 'No signal for 6 days', upright: false });
+    expect(w(80)).toEqual({ text: 'No signal', upright: false });
+    expect(w(20)).toEqual({ text: 'No signal', upright: true });
+    expect([w(20, 40), w(6)]).toEqual([null, null]);
+    expect(silenceWords({ ...s, open: 'end' }, 400, 200, 'UTC')!.text).toMatch(/^No signal since Mon,? 15 Jun/);
   });
 });

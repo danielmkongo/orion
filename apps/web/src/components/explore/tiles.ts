@@ -53,6 +53,9 @@ export class TileStore {
     return t;
   }
 
+  /** Whether anything of this measurement can be drawn yet. */
+  has(device: string, field: string) { for (const t of this.tiles.values()) if (t.device === device && t.data.has(field)) return true; return false; }
+
   /** Make sure this stretch of time is here, or on its way. */
   want(device: string, fields: string[], level: number, from: number, to: number) {
     const size = tileSpan(level), end = Math.min(to, this.now());
@@ -73,6 +76,7 @@ export class TileStore {
       if (!fields.length) continue;
       const size = tileSpan(t.level), from = t.index * size;
       t.stale = false; this.busy++; fields.forEach(f => t.flying.add(f));
+      if (this.busy === 1) this.listeners.forEach(f => f()); // loading has begun; nothing new to draw yet
       this.fetch(t.device, fields, from, Math.min(from + size - 1, this.now()), TILE_POINTS)
         .then(r => { for (const f of fields) t.data.set(f, r.series[f] ?? []); t.retryAt = 0; })
         .catch(() => { t.retryAt = this.now() + 5000; for (const f of fields) if (!t.data.has(f)) t.asked.delete(f); setTimeout(() => this.changed(), 5100); })

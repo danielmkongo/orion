@@ -104,7 +104,7 @@ export function formatTick(ms: number, step: number, tz: string): string {
 }
 
 export const formatMoment = (ms: number, tz: string, seconds = false) =>
-  dtf(tz, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}) }).format(ms);
+  dtf(tz, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), ...(Math.abs(Date.now() - ms) > 300 * DAY ? { year: 'numeric' } : {}) }).format(ms); // the year only when it could be mistaken for this one
 
 export function formatDuration(ms: number): string {
   const m = Math.round(ms / MINUTE);
@@ -149,8 +149,8 @@ function median(sorted: number[]): number {
 }
 
 /** Split where a device went quiet, so silence is drawn as a gap and never as a line. */
-export function splitGaps(points: Point[], bucketMs = 0): { segments: Point[][]; gaps: Array<{ from: number; to: number }> } {
-  if (points.length < 2) return { segments: points.length ? [points] : [], gaps: [] };
+export function splitGaps(points: Point[], bucketMs = 0): { segments: Point[][]; gaps: Array<{ from: number; to: number }>; quiet: number } {
+  if (points.length < 2) return { segments: points.length ? [points] : [], gaps: [], quiet: Math.max(bucketMs * 2.5, 2 * MINUTE) };
   const deltas: number[] = [];
   for (let i = 1; i < points.length; i++) deltas.push(points[i].ts - points[i - 1].ts);
   const limit = Math.max(median([...deltas].sort((a, b) => a - b)) * 4, bucketMs * 2.5, 2 * MINUTE);
@@ -166,7 +166,31 @@ export function splitGaps(points: Point[], bucketMs = 0): { segments: Point[][];
     current.push(points[i]);
   }
   segments.push(current);
-  return { segments, gaps };
+  return { segments, gaps, quiet: limit };
+}
+
+/** A stretch in which nothing arrived. `open` when it runs past the first or the last known reading. */
+export interface Silence { from: number; to: number; open?: 'start' | 'end' }
+
+/** Where every line on a graph is silent at once: the empty places a reader could take for part of the picture. */
+export function silences(lines: Array<{ heard: Array<[number, number]>; quiet: number }>, from: number, to: number): Silence[] {
+  const heard = lines.flatMap(l => l.heard).sort((a, b) => a[0] - b[0]);
+  if (!heard.length) return [];
+  const least = Math.min(...lines.map(l => l.quiet)), out: Silence[] = [];
+  const add = (a: number, b: number, open?: Silence['open']) => { if (b > from && a < to && b - a > least) out.push({ from: a, to: b, ...(open ? { open } : {}) }); };
+  add(from, heard[0][0], 'start');
+  let end = heard[0][1];
+  for (const [a, b] of heard) { if (a > end) add(end, a); end = Math.max(end, b); }
+  add(end, to, 'end');
+  return out;
+}
+
+/** What to write in a silence `px` wide: all of it, only "No signal", the same turned upright, or nothing when even that would not fit. */
+export function silenceWords(s: Silence, px: number, room: number, tz: string): { text: string; upright: boolean } | null {
+  const full = s.open === 'start' ? 'No readings' : s.open === 'end' ? `No signal since ${formatMoment(s.from, tz)}` : `No signal for ${formatDuration(s.to - s.from)}`;
+  if (px >= full.length * 6 + 14) return { text: full, upright: false };
+  if (px >= 66) return { text: s.open === 'start' ? full : 'No signal', upright: false };
+  return px >= 15 && room >= 70 ? { text: s.open === 'start' ? 'No readings' : 'No signal', upright: true } : null;
 }
 
 /** Index of the point nearest to `ts` in time-sorted data. */
