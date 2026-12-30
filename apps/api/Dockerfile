@@ -1,19 +1,21 @@
-FROM node:20-alpine AS builder
+# Build from the repository root: docker build -f apps/api/Dockerfile .
+FROM node:24-alpine AS build
 WORKDIR /app
 RUN npm install -g pnpm@9
-COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* ./
-COPY packages/shared ./packages/shared
-COPY apps/api ./apps/api
-RUN pnpm install --frozen-lockfile
-RUN pnpm --filter=@orion/shared build
-RUN pnpm --filter=@orion/api build
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages/shared packages/shared
+COPY apps/api apps/api
+RUN pnpm install --frozen-lockfile --filter @orion/api... \
+ && pnpm --filter @orion/shared build \
+ && pnpm --filter @orion/api build \
+ && pnpm --filter @orion/api deploy --prod /out
 
-FROM node:20-alpine AS runner
+FROM node:24-alpine
+ENV NODE_ENV=production
 WORKDIR /app
-RUN npm install -g pnpm@9
-COPY --from=builder /app/apps/api/dist ./dist
-COPY --from=builder /app/apps/api/package.json ./
-COPY --from=builder /app/node_modules ./node_modules
-RUN mkdir -p uploads firmware
-EXPOSE 3001
+COPY --from=build /out ./
+RUN mkdir -p uploads && chown node:node uploads
+USER node
+EXPOSE 7001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD wget -qO- http://127.0.0.1:7001/health || exit 1
 CMD ["node", "dist/index.js"]

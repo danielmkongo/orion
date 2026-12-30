@@ -1,7 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { deviceService } from '../services/device.service.js';
+import type { JwtPayload } from '@orion/shared';
 import { telemetryService } from '../services/telemetry.service.js';
-import { authenticate, requirePermission } from '../middleware/auth.js';
+import { can, requirePermission } from '../middleware/auth.js';
+
+/** Device keys let anyone send data as that device, so only people who manage devices see them. */
+function visible(device: any, user: JwtPayload) {
+  if (!device || (can(user, 'devices:write') && !user.demo)) return device;
+  const { apiKey: _key, ...rest } = device;
+  return rest;
+}
 
 export async function deviceRoutes(app: FastifyInstance) {
   app.get('/devices', { preHandler: requirePermission('devices:read') }, async (req, reply) => {
@@ -11,10 +19,9 @@ export async function deviceRoutes(app: FastifyInstance) {
       category,
       tags: tags ? (Array.isArray(tags) ? tags : [tags]) : undefined,
       search,
-      limit: limit ? parseInt(limit) : 50,
-      offset: offset ? parseInt(offset) : 0,
+      limit, offset,
     });
-    return reply.send(result);
+    return reply.send({ ...result, devices: result.devices.map((d: any) => visible(d, req.user)) });
   });
 
   app.get('/devices/stats', { preHandler: requirePermission('devices:read') }, async (req, reply) => {
@@ -26,7 +33,7 @@ export async function deviceRoutes(app: FastifyInstance) {
     const { id } = req.params as any;
     const device = await deviceService.getById(id, req.user.orgId);
     if (!device) return reply.code(404).send({ error: 'Device not found' });
-    return reply.send(device);
+    return reply.send(visible(device, req.user));
   });
 
   app.post('/devices', { preHandler: requirePermission('devices:write') }, async (req, reply) => {
@@ -51,6 +58,7 @@ export async function deviceRoutes(app: FastifyInstance) {
   app.post('/devices/:id/regenerate-key', { preHandler: requirePermission('devices:write') }, async (req, reply) => {
     const { id } = req.params as any;
     const newKey = await deviceService.regenerateApiKey(id, req.user.orgId);
+    if (!newKey) return reply.code(404).send({ error: 'Device not found' });
     return reply.send({ apiKey: newKey });
   });
 

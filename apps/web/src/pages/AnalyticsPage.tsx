@@ -54,12 +54,8 @@ function useIsMobile(bp=768) {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function rangeBounds(ms:number) {
-  const now = Date.now();
-  return { from: new Date(now-ms).toISOString(), to: new Date(now+86_400_000).toISOString() };
-}
 function fmtTs(ts:number, spanMs:number):string {
-  const d = new Date(ts), tz='UTC';
+  const d = new Date(ts), tz=useUIStore.getState().timezone||undefined;
   if (spanMs>7*864e5) return d.toLocaleDateString('en',{month:'short',day:'numeric',timeZone:tz});
   if (spanMs>864e5)   return d.toLocaleDateString('en',{month:'short',day:'numeric',timeZone:tz})+' '+d.toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:tz});
   if (spanMs>36e5)    return d.toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:tz});
@@ -733,15 +729,14 @@ export function AnalyticsPage() {
     return Object.entries(liveFields).filter(([,v])=>typeof v==='number').map(([k],i)=>({key:k,label:k.replace(/_/g,' '),type:'number',chartColor:COLORS[i%COLORS.length]}));
   },[schemaFields,latestTelem]);
 
-  const {from,to}=useMemo(()=>rangeBounds(rangeMs),[rangeMs]);
-  const fieldQueries=useQueries({queries:selFields.map(field=>({queryKey:['analytics-series',deviceId,field,rangeMs],queryFn:()=>telemetryApi.series(deviceId,field,from,to,2000),enabled:!!deviceId&&!!field,refetchInterval:30_000}))});
+  const fieldQueries=useQueries({queries:selFields.map(field=>({queryKey:['analytics-series',deviceId,field,rangeMs],queryFn:()=>telemetryApi.recent(deviceId,field,rangeMs,2000),enabled:!!deviceId&&!!field,refetchInterval:30_000}))});
 
   const series:Series[]=useMemo(()=>selFields.map((k,i)=>{
     // Use the field's index in numericFields so colors stay stable regardless of selection order
     const fieldIdx=numericFields.findIndex((f:any)=>f.key===k);
     const meta=fieldIdx>=0?numericFields[fieldIdx]:undefined;
     const color=meta?.chartColor??COLORS[(fieldIdx>=0?fieldIdx:i)%COLORS.length];
-    const pts:Point[]=(fieldQueries[i]?.data?.data??[]).map((p:any)=>({ts:new Date(p.ts).getTime(),value:p.value??0})).sort((a:Point,b:Point)=>a.ts-b.ts);
+    const pts:Point[]=(fieldQueries[i]?.data?.data??[]).filter((p:any)=>typeof p.value==='number').sort((a:Point,b:Point)=>a.ts-b.ts);
     return{name:meta?.label??k.replace(/_/g,' '),data:pts,color,fieldKey:k,unit:(meta?.unit??'').trim()};
   }),[selFields,fieldQueries,numericFields]);
 
@@ -786,6 +781,7 @@ export function AnalyticsPage() {
 
   // Effects
   useEffect(()=>{if(numericFields.length&&selFields.length===0)setSelFields([numericFields[0].key]);},[numericFields.length,deviceId]);
+  useEffect(()=>{if(!deviceId&&devices.length)setDeviceId(((devices as any[]).find(d=>d.status==='online')??devices[0])._id);},[devices.length,deviceId]);
   useEffect(()=>{setSelFields([]);setWindowTs(null);setOverlays([]);},[deviceId]);
   useEffect(()=>{setWindowTs(null);},[rangeMs]);
 
@@ -926,6 +922,10 @@ export function AnalyticsPage() {
             <Activity size={40} strokeWidth={1} style={{opacity:0.15}}/>
             <div style={{fontFamily:'var(--font-mono)',fontSize:12}}>No data selected</div>
             <div style={{fontFamily:'var(--font-mono)',fontSize:10,opacity:0.55}}>Choose a device and enable at least one parameter</div>
+          </div>
+        ):!series.some(x=>x.data.length)?(
+          <div role="status" style={{height:280,display:'grid',placeItems:'center',padding:16,textAlign:'center',fontSize:13,color:'hsl(var(--muted-fg))'}}>
+            {loading?'Loading readings…':fieldQueries.some(q=>q.isError)?'The readings could not be loaded.':'No readings in this period. Choose a longer range.'}
           </div>
         ):(
           <>

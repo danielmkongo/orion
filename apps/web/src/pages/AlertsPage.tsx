@@ -1,6 +1,8 @@
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import apiClient from '@/api/client';
+import apiClient, { errorMessage } from '@/api/client';
+import { devicesApi } from '@/api/devices';
 import { timeAgo } from '@/lib/utils';
 import { Check, CheckCheck, CheckCircle2 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -31,7 +33,7 @@ export function AlertsPage() {
   const [severityFilter, setSeverityFilter] = useState('all');
   const queryClient = useQueryClient();
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError } = useQuery({
     queryKey: ['alerts', { statusFilter, severityFilter }],
     queryFn: () => apiClient.get('/alerts', {
       params: {
@@ -43,18 +45,29 @@ export function AlertsPage() {
     refetchInterval: 15_000,
   });
 
+  // Counted by the server over every alert, whatever the filters show.
+  const { data: active } = useQuery({
+    queryKey: ['alerts', 'active-count'],
+    queryFn: () => apiClient.get('/alerts', { params: { status: 'active', limit: 1 } }).then(r => r.data.total as number),
+    refetchInterval: 15_000,
+  });
+  const { data: deviceList } = useQuery({ queryKey: ['devices', 'names'], queryFn: () => devicesApi.list({ limit: 1000 }), staleTime: 60_000 });
+  const names = new Map((deviceList?.devices ?? []).map((d: any) => [d._id as string, d.name as string]));
+  const failed = (err: unknown) => { toast.error(errorMessage(err, 'The alert could not be changed')); };
+
   const ackMut = useMutation({
     mutationFn: (id: string) => apiClient.post(`/alerts/${id}/acknowledge`),
     onSuccess: () => { toast.success('Acknowledged'); queryClient.invalidateQueries({ queryKey: ['alerts'] }); },
+    onError: failed,
   });
   const resMut = useMutation({
     mutationFn: (id: string) => apiClient.post(`/alerts/${id}/resolve`),
     onSuccess: () => { toast.success('Resolved'); queryClient.invalidateQueries({ queryKey: ['alerts'] }); },
+    onError: failed,
   });
 
   const alerts      = data?.data ?? data?.alerts ?? [];
-  const total       = data?.total ?? 0;
-  const activeCount = alerts.filter((a: any) => a.status === 'active').length;
+  const activeCount = active ?? 0;
 
   return (
     <div className="page">
@@ -68,8 +81,8 @@ export function AlertsPage() {
           <h1><em>Alerts</em>.</h1>
           <p className="lede">
             {activeCount > 0
-              ? <>{activeCount} active alert{activeCount !== 1 ? 's' : ''} require attention. {total} total.</>
-              : <>All systems nominal. {total} alert{total !== 1 ? 's' : ''} in log.</>
+              ? <>{activeCount} alert{activeCount !== 1 ? 's need' : ' needs'} attention.</>
+              : active === 0 ? <>Nothing needs attention.</> : <>Checking…</>
             }
           </p>
         </div>
@@ -97,6 +110,8 @@ export function AlertsPage() {
       <div className="panel table-responsive">
         {isLoading ? (
           <div style={{ padding: 32, textAlign: 'center' }} className="mono faint">Loading…</div>
+        ) : isError ? (
+          <div role="alert" style={{ padding: 32, textAlign: 'center', fontSize: 13 }}>The alerts could not be loaded. Orion keeps trying.</div>
         ) : alerts.length === 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '64px 16px', textAlign: 'center' }}>
             <CheckCircle2 size={28} style={{ color: 'hsl(var(--good))', marginBottom: 12 }} />
@@ -107,7 +122,7 @@ export function AlertsPage() {
               }
             </div>
             <p className="dim" style={{ fontSize: 13 }}>
-              {statusFilter !== 'all' || severityFilter !== 'all' ? 'Try adjusting your filters' : 'System is running normally'}
+              {statusFilter !== 'all' || severityFilter !== 'all' ? 'Try adjusting your filters' : 'New alerts appear here by themselves'}
             </p>
           </div>
         ) : (
@@ -142,8 +157,8 @@ export function AlertsPage() {
                   <td>
                     <span className={`tag ${statusTag(a.status)}`}>{a.status}</span>
                   </td>
-                  <td className="hide-sm mono faint" style={{ fontSize: 11 }}>
-                    {a.deviceId ? String(a.deviceId).slice(-8) : '—'}
+                  <td className="hide-sm" style={{ fontSize: 13 }}>
+                    {!a.deviceId ? '—' : names.has(a.deviceId) ? <Link to={`/devices/${a.deviceId}`}>{names.get(a.deviceId)}</Link> : <span className="faint">{deviceList ? 'Deleted device' : ''}</span>}
                   </td>
                   <td className="mono faint" style={{ fontSize: 11.5 }}>{timeAgo(a.createdAt)}</td>
                   <td>

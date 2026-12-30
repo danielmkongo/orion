@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import apiClient from '@/api/client';
+import apiClient, { errorMessage } from '@/api/client';
 import { devicesApi } from '@/api/devices';
 import { timeAgo } from '@/lib/utils';
 import {
@@ -11,6 +11,8 @@ import {
 import toast from 'react-hot-toast';
 import { CommandWidget } from '@/components/devices/CommandWidget';
 import type { DeviceCommand } from '@/components/devices/CommandWidget';
+import { useDeviceCommands } from '@/hooks/useDeviceCommands';
+import { readPayload } from '@/lib/commands';
 
 const CMD_STATUS_CFG: Record<string, { tag: string }> = {
   pending:      { tag: 'tag-warn'    },
@@ -32,7 +34,7 @@ export function ControlPage() {
 
   const { data: devicesData } = useQuery({
     queryKey: ['devices', 'control-page'],
-    queryFn: () => devicesApi.list({ limit: 100 }),
+    queryFn: () => devicesApi.list({ limit: 500 }),
   });
 
   const { data: commandsData, isLoading: cmdLoading } = useQuery({
@@ -44,6 +46,7 @@ export function ControlPage() {
   const cancelMutation = useMutation({
     mutationFn: (id: string) => apiClient.post(`/commands/${id}/cancel`),
     onSuccess: () => { toast.success('Cancelled'); queryClient.invalidateQueries({ queryKey: ['commands'] }); },
+    onError: err => toast.error(errorMessage(err, 'The command could not be cancelled')),
   });
 
   const devices  = devicesData?.devices ?? [];
@@ -56,37 +59,21 @@ export function ControlPage() {
   const selectedDevice = devices.find((d: any) => d._id === deviceId) as any;
   const schemaCommands: DeviceCommand[] = selectedDevice?.meta?.commands ?? [];
 
-  const sendControl = async (name: string, formattedPayload: string) => {
-    if (!deviceId) return;
-    try {
-      let parsed = {};
-      try { parsed = JSON.parse(formattedPayload); } catch {}
-      await apiClient.post('/commands', { deviceId, name, payload: parsed });
-      toast.success(`Sent: ${name}`);
-      queryClient.invalidateQueries({ queryKey: ['commands'] });
-    } catch { toast.error('Failed to send command'); }
-  };
+  const { sent, send } = useDeviceCommands(deviceId, selectedDevice?.status === 'online');
 
   const sendTerminal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!deviceId || !cmdName) return;
+    if (!deviceId || !cmdName.trim()) return;
+    let body: Record<string, unknown>;
+    try { body = readPayload(payload); } catch (err: any) { toast.error(err.message); return; }
     setSending(true);
-    try {
-      let p = {};
-      try { p = JSON.parse(payload); } catch {}
-      await apiClient.post('/commands', { deviceId, name: cmdName, payload: p });
-      toast.success('Command sent');
-      setCmdName(''); setPayload('{}');
-      queryClient.invalidateQueries({ queryKey: ['commands'] });
-    } catch { toast.error('Failed'); }
-    finally { setSending(false); }
+    if (await send(cmdName.trim(), body)) { setCmdName(''); setPayload('{}'); }
+    setSending(false);
   };
 
-  const actionCmds = schemaCommands.filter(c => c.type === 'action');
-  const boolCmds   = schemaCommands.filter(c => c.type === 'boolean');
-  const numberCmds = schemaCommands.filter(c => c.type === 'number');
-  const enumCmds   = schemaCommands.filter(c => c.type === 'enum');
-  const stringCmds = schemaCommands.filter(c => c.type === 'string');
+  // Switches and buttons first: they are short and used most.
+  const ORDER = ['boolean', 'action', 'enum', 'number', 'string'];
+  const controls = [...schemaCommands].sort((a, b) => ORDER.indexOf(a.type) - ORDER.indexOf(b.type));
 
   return (
     <div className="page">
@@ -95,7 +82,7 @@ export function ControlPage() {
         <div>
           <div style={{ marginBottom: 6 }}><span className="eyebrow">Operate · Remote control</span></div>
           <h1><em>Control</em>.</h1>
-          <p className="lede">Send schema-driven commands and operate devices in real time via MQTT or HTTP.</p>
+          <p className="lede">Send commands to a device and see when it answers.</p>
         </div>
       </div>
 
@@ -155,78 +142,9 @@ export function ControlPage() {
                 </p>
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
-                {actionCmds.length > 0 && (
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                      <Terminal size={13} className="faint" />
-                      <span className="eyebrow" style={{ fontSize: 9 }}>Actions</span>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 10 }}>
-                      {actionCmds.map((cmd, i) => (
-                        <motion.div key={cmd.name} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
-                          <CommandWidget cmd={cmd} payloadFormat={selectedDevice?.payloadFormat} onSend={sendControl} />
-                        </motion.div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {boolCmds.length > 0 && (
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                      <span className="eyebrow" style={{ fontSize: 9 }}>Toggles</span>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 10 }}>
-                      {boolCmds.map((cmd, i) => (
-                        <motion.div key={cmd.name} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
-                          <CommandWidget cmd={cmd} payloadFormat={selectedDevice?.payloadFormat} onSend={sendControl} />
-                        </motion.div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {numberCmds.length > 0 && (
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                      <span className="eyebrow" style={{ fontSize: 9 }}>Setpoints</span>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 10 }}>
-                      {numberCmds.map((cmd, i) => (
-                        <motion.div key={cmd.name} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
-                          <CommandWidget cmd={cmd} payloadFormat={selectedDevice?.payloadFormat} onSend={sendControl} />
-                        </motion.div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {enumCmds.length > 0 && (
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                      <span className="eyebrow" style={{ fontSize: 9 }}>Selectors</span>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 10 }}>
-                      {enumCmds.map((cmd, i) => (
-                        <motion.div key={cmd.name} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
-                          <CommandWidget cmd={cmd} payloadFormat={selectedDevice?.payloadFormat} onSend={sendControl} />
-                        </motion.div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {stringCmds.length > 0 && (
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                      <span className="eyebrow" style={{ fontSize: 9 }}>Text Controls</span>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 10 }}>
-                      {stringCmds.map((cmd, i) => (
-                        <motion.div key={cmd.name} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
-                          <CommandWidget cmd={cmd} payloadFormat={selectedDevice?.payloadFormat} onSend={sendControl} />
-                        </motion.div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(280px, 100%), 1fr))', gap: 10, alignItems: 'start' }}>
+                {/* Keyed by device too, so a half-typed value never moves to another device. */}
+                {controls.map(cmd => <CommandWidget key={`${deviceId}-${cmd.name}`} cmd={cmd} sent={sent} onSend={send} />)}
               </div>
             )}
           </div>
@@ -345,7 +263,7 @@ export function ControlPage() {
                           <span className="mono faint" style={{ fontSize: 10, display: 'block', color: 'hsl(var(--bad))' }}>{cmd.errorMessage}</span>
                         )}
                       </td>
-                      <td><span className={`tag ${sc.tag}`}>{cmd.status}</span></td>
+                      <td><span className={`tag ${sc.tag}`}>{cmd.status === 'timeout' ? 'expired' : cmd.status}</span></td>
                       <td className="hide-sm mono faint" style={{ fontSize: 11 }}>{timeAgo(cmd.createdAt)}</td>
                       <td>
                         {['pending', 'sent'].includes(cmd.status) && (

@@ -1,85 +1,71 @@
 import net from 'node:net';
+import { config } from '../config/index.js';
 import { deviceService } from './device.service.js';
-import { telemetryService } from './telemetry.service.js';
-import { realtimeService } from './realtime.service.js';
+import { commandService, ackStatus } from './command.service.js';
+import { ingestFromDevice, parseLoose } from './ingest.service.js';
 import { commandBus } from './command-bus.js';
-import { Command } from '../models/Command.js';
 
-const TCP_PORT = parseInt(process.env.TCP_PORT ?? '8883');
+const MAX_LINE = 64 * 1024;
+const LOGIN_TIMEOUT_MS = 15_000;
+const IDLE_TIMEOUT_MS = 30 * 60_000;
 
-function coerce(val: string | undefined): string | number | boolean {
-  if (!val) return '';
-  if (val === 'true') return true;
-  if (val === 'false') return false;
-  const n = Number(val);
-  return !isNaN(n) ? n : val;
-}
-
-function parseFields(raw: string): Record<string, number | string | boolean> {
-  const fields: Record<string, number | string | boolean> = {};
-  try {
-    const parsed = JSON.parse(raw);
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') fields[k] = v;
-    }
-  } catch {
-    for (const pair of raw.split('&')) {
-      const [k, v] = pair.split('=');
-      if (k?.trim()) fields[k.trim()] = coerce(v?.trim());
-    }
-  }
-  return fields;
-}
-
+/** Line protocol: the first line is the device key, then readings or `ACK:{commandId}:{status}`. */
 export function startTcpServer(): net.Server {
   const server = net.createServer(socket => {
     let device: any = null;
+    let key = '';
     let buf = '';
+    let queue = Promise.resolve();
+    const loginTimer = setTimeout(() => { if (!device) socket.destroy(); }, LOGIN_TIMEOUT_MS);
+    socket.setTimeout(IDLE_TIMEOUT_MS, () => socket.destroy());
 
-    const onCommand = async ({ deviceId, command }: any) => {
-      if (!device || String(device._id) !== deviceId) return;
+    const onCommand = ({ deviceId, command }: any) => {
+      if (!device || String(device._id) !== deviceId || socket.destroyed) return;
+      commandService.markSent(command._id).then(ok => { if (ok) sendCommand(command); }).catch(err => console.error('[tcp]', err.message));
+    };
+    const onRevoked = (deviceId: string) => { if (device && String(device._id) === deviceId) socket.destroy(); };
+
+    const sendCommand = (command: any) => {
       socket.write(`CMD:${command._id}:${JSON.stringify({ name: command.name, payload: command.payload ?? {} })}\n`);
-      await Command.findByIdAndUpdate(command._id, { $set: { status: 'sent', sentAt: new Date() } });
     };
 
-    socket.on('data', async chunk => {
+    const handleLine = async (line: string) => {
+      if (socket.destroyed) return;
+      if (!device) {
+        device = await deviceService.getByApiKey(line);
+        key = line;
+        if (!device) { socket.end('ERR:invalid_key\n'); return; }
+        clearTimeout(loginTimer);
+        socket.write('OK\n');
+        if (socket.destroyed) return;
+        commandBus.on('command.created', onCommand);
+        commandBus.on('device.revoked', onRevoked);
+        await commandService.deliverPending(String(device._id), sendCommand);
+      } else if (line.startsWith('ACK:')) {
+        const [commandId, status] = line.slice(4).split(':');
+        await commandService.acknowledge(commandId, String(device._id), ackStatus(status));
+      } else {
+        device = await deviceService.getByApiKey(key) ?? device; // clock settings may have changed
+        await ingestFromDevice(device, parseLoose(line));
+      }
+    };
+
+    socket.on('data', chunk => {
       buf += chunk.toString();
+      if (buf.length > MAX_LINE) { socket.destroy(); return; }
       const lines = buf.split('\n');
       buf = lines.pop() ?? '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-
-        if (!device) {
-          device = await deviceService.getByApiKey(trimmed);
-          if (!device) { socket.write('ERR:invalid_key\n'); socket.destroy(); return; }
-          socket.write('OK\n');
-          commandBus.on('command.created', onCommand);
-        } else if (trimmed.startsWith('ACK:')) {
-          // ACK:{commandId}:{status}
-          const rest = trimmed.slice(4).split(':');
-          if (rest.length >= 2) {
-            const { commandService } = await import('./command.service.js');
-            await commandService.acknowledge(rest[0], String(device._id), (rest[1] as any) ?? 'executed');
-          }
-        } else {
-          const fields = parseFields(trimmed);
-          if (Object.keys(fields).length) {
-            const ts = new Date().toISOString();
-            const deviceId = String(device._id);
-            const orgId    = String(device.orgId);
-            await telemetryService.ingest(deviceId, orgId, { deviceId, timestamp: ts, fields });
-            realtimeService.emitTelemetry(orgId, deviceId, fields, undefined, ts);
-          }
-        }
+      // One line at a time: the key must be checked before the readings behind it.
+      for (const line of lines.map(l => l.trim()).filter(Boolean)) {
+        queue = queue.then(() => handleLine(line)).catch(err => console.error('[tcp]', err.message));
       }
     });
-
-    socket.on('close', () => commandBus.off('command.created', onCommand));
-    socket.on('error', () => { commandBus.off('command.created', onCommand); socket.destroy(); });
+    socket.on('close', () => { clearTimeout(loginTimer); commandBus.off('command.created', onCommand); commandBus.off('device.revoked', onRevoked); });
+    socket.on('error', () => socket.destroy());
   });
 
-  server.listen(TCP_PORT, () => console.log(`🔌 TCP server listening on port ${TCP_PORT}`));
+  server.maxConnections = 5000;
+  server.on('error', err => console.error('[tcp] server error:', err.message));
+  server.listen(config.tcpPort, config.rawHost, () => console.log(`🔌 TCP server listening on port ${config.tcpPort}`));
   return server;
 }

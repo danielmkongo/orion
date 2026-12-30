@@ -9,6 +9,19 @@ export interface INotifPrefs {
   commands: boolean;
 }
 
+/** One signed-in browser. Only hashes are stored, never the token itself. */
+export interface ISession {
+  id: string;
+  hash: string;
+  /** Hash replaced by the last rotation; briefly accepted so two open tabs do not sign each other out. */
+  prevHash?: string;
+  rotatedAt?: Date;
+  createdAt: Date;
+  lastUsedAt: Date;
+  userAgent?: string;
+  ip?: string;
+}
+
 export interface IUser extends Document {
   email: string;
   passwordHash: string;
@@ -17,8 +30,11 @@ export interface IUser extends Document {
   orgId: Schema.Types.ObjectId;
   avatarUrl?: string;
   lastLoginAt?: Date;
+  lastVisitAt?: Date;
+  /** Last activity of the visit before this one. */
+  visitBeforeAt?: Date;
   isActive: boolean;
-  refreshTokenHash?: string;
+  sessions: ISession[];
   notifPrefs: INotifPrefs;
   createdAt: Date;
   updatedAt: Date;
@@ -27,7 +43,7 @@ export interface IUser extends Document {
 const UserSchema = new Schema<IUser>(
   {
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-    passwordHash: { type: String, required: true },
+    passwordHash: { type: String, required: true, select: false },
     name: { type: String, required: true, trim: true },
     role: {
       type: String,
@@ -37,8 +53,24 @@ const UserSchema = new Schema<IUser>(
     orgId: { type: Schema.Types.ObjectId, required: true, ref: 'Organization' },
     avatarUrl: String,
     lastLoginAt: Date,
+    lastVisitAt: Date,
+    visitBeforeAt: Date,
     isActive: { type: Boolean, default: true },
-    refreshTokenHash: String,
+    sessions: {
+      type: [{
+        _id: false,
+        id: String,
+        hash: String,
+        prevHash: String,
+        rotatedAt: Date,
+        createdAt: Date,
+        lastUsedAt: Date,
+        userAgent: String,
+        ip: String,
+      }],
+      default: [],
+      select: false,
+    },
     notifPrefs: {
       critical: { type: Boolean, default: true },
       offline:  { type: Boolean, default: true },
@@ -51,6 +83,5 @@ const UserSchema = new Schema<IUser>(
 );
 
 UserSchema.index({ orgId: 1 });
-UserSchema.index({ email: 1, orgId: 1 });
 
 export const User = model<IUser>('User', UserSchema);

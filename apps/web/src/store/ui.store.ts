@@ -5,12 +5,14 @@ interface NotifPrefs {
   critical: boolean;
   offline: boolean;
   rules: boolean;
-  ota: boolean;
-  commands: boolean;
 }
 
 interface UIState {
+  /** Desktop: icons only. */
   sidebarCollapsed: boolean;
+  /** Phone: the menu is open. Not remembered. */
+  menuOpen: boolean;
+  setMenuOpen: (v: boolean) => void;
   theme: 'dark' | 'light';
   relativeTimestamps: boolean;
   animationsEnabled: boolean;
@@ -30,6 +32,8 @@ export const useUIStore = create<UIState>()(
   persist(
     (set, get) => ({
       sidebarCollapsed: false,
+      menuOpen: false,
+      setMenuOpen: (menuOpen) => set({ menuOpen }),
       theme: 'light',
       relativeTimestamps: true,
       animationsEnabled: true,
@@ -37,9 +41,7 @@ export const useUIStore = create<UIState>()(
       notifPrefs: {
         critical: true,
         offline: true,
-        rules: false,
-        ota: true,
-        commands: false,
+        rules: true,
       },
 
       setSidebarCollapsed: (v) => set({ sidebarCollapsed: v }),
@@ -61,6 +63,7 @@ export const useUIStore = create<UIState>()(
     }),
     {
       name: 'orion-ui',
+      partialize: ({ menuOpen: _menuOpen, ...kept }) => kept,
       onRehydrateStorage: () => (state) => {
         if (state) {
           document.documentElement.classList.toggle('dark', state.theme === 'dark');

@@ -145,25 +145,6 @@ float read_temperature(float measured) {
 - main.py entry point; run forever in while True loop with time.sleep(interval)
 `.trim();
 
-/* ── Report system prompt ──────────────────────────────────────────── */
-const REPORT_SYSTEM_PROMPT = `
-${ORION_SYSTEM_PROMPT}
-
-## ROLE
-You are Orion Report Writer. You analyse IoT telemetry data and produce a concise, human-readable diagnostic report.
-
-## OUTPUT FORMAT
-Return a JSON object with this exact shape:
-{
-  "title": "string — short report title",
-  "summary": "string — 2-3 sentence executive summary",
-  "insights": ["string", ...],
-  "anomalies": ["string", ...],
-  "recommendation": "string"
-}
-Output ONLY valid JSON. No markdown, no prose outside the JSON.
-`.trim();
-
 /* ── Public types ──────────────────────────────────────────────────── */
 export interface CodeGenRequest {
   deviceName: string;
@@ -182,10 +163,27 @@ export interface CodeGenRequest {
   config: Record<string, string | number>;
 }
 
-export interface ReportRequest {
-  deviceName: string;
-  fields: Array<{ key: string; values: number[]; unit?: string }>;
-  periodLabel: string;
+/* ── Privacy: nothing that belongs to a customer is sent to the AI provider ── */
+/** Swaps names, keys, addresses and field names for stand-ins, and gives back the way to undo it. */
+export function maskRequest(req: CodeGenRequest): { req: CodeGenRequest; restore: (code: string) => string } {
+  const real = new Map<string, string>();
+  const hide = (token: string, value: string) => { real.set(token, value); return token; };
+  // Values end up inside quoted strings of the generated code.
+  const quoted = (v: string) => v.replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const masked: CodeGenRequest = {
+    ...req,
+    deviceName: hide('ORION_X_NAME_X', req.deviceName.replace(/[\r\n]+/g, ' ').replace(/\*\//g, '')),
+    deviceApiKey: hide('ORION_X_KEY_X', quoted(req.deviceApiKey)),
+    serialNumber: hide('ORION_X_SERIAL_X', quoted(req.serialNumber)),
+    apiBase: hide('https://orion-x-host-x.example', req.apiBase),
+    apiHost: hide('orion-x-host-x.example', req.apiHost),
+    mqttBroker: hide('orion-x-broker-x.example', req.mqttBroker),
+    fields: req.fields.map((f, i) => ({ key: hide(`orion_field_${i + 1}_x`, quoted(f.key)) })),
+    config: Object.fromEntries(Object.entries(req.config).map(([k, v]) => [k, k === 'apn' ? hide('ORION_X_APN_X', quoted(String(v))) : v])),
+  };
+  // Longest first: the base address contains the host.
+  const tokens = [...real.keys()].sort((a, b) => b.length - a.length);
+  return { req: masked, restore: code => tokens.reduce((c, t) => c.split(t).join(real.get(t)!), code) };
 }
 
 /* ── Shared prompt builder ─────────────────────────────────────────── */
@@ -220,6 +218,8 @@ ENDPOINTS:
 
 DATA FIELDS (exact JSON keys to send):
 ${fieldList}
+(Names such as orion_field_1_x are stand-ins that are replaced afterwards: use each one only inside quoted strings, exactly as
+written, and call the matching variables channel1, channel2 and so on. Copy every ORION_X_…_X value and address exactly.)
 
 HARDWARE CONFIG:
 ${cfgList}
@@ -235,26 +235,28 @@ export const aiService = {
     return !!config.geminiApiKey;
   },
 
-  async generateFirmware(req: CodeGenRequest): Promise<string> {
+  async generateFirmware(full: CodeGenRequest): Promise<string> {
+    const { req, restore } = maskRequest(full);
     await rateLimiter.claim();
     const model = getClient().getGenerativeModel({
-      model: 'gemini-2.0-flash',
+      model: config.geminiCodeModel,
       systemInstruction: CODEGEN_SYSTEM_PROMPT,
     });
     const result = await model.generateContent(buildFirmwarePrompt(req));
     let code = result.response.text().trim();
     code = code.replace(/^```[\w]*\n?/m, '').replace(/\n?```$/m, '').trim();
-    return code;
+    return restore(code);
   },
 
   async *generateFirmwareStream(
-    req: CodeGenRequest,
+    full: CodeGenRequest,
     onWait?: (seconds: number) => void,
   ): AsyncGenerator<string> {
     const model = getClient().getGenerativeModel({
-      model: 'gemini-2.0-flash',
+      model: config.geminiCodeModel,
       systemInstruction: CODEGEN_SYSTEM_PROMPT,
     });
+    const { req, restore } = maskRequest(full);
     const prompt = buildFirmwarePrompt(req);
 
     const MAX_RETRIES = 3;
@@ -262,10 +264,14 @@ export const aiService = {
       try {
         await rateLimiter.claim();
         const result = await model.generateContentStream(prompt);
+        // Whole lines at a time: a stand-in split between two chunks would not be recognised.
+        let rest = '';
         for await (const chunk of result.stream) {
-          const text = chunk.text();
-          if (text) yield text;
+          rest += chunk.text();
+          const end = rest.lastIndexOf('\n') + 1;
+          if (end) { yield restore(rest.slice(0, end)); rest = rest.slice(end); }
         }
+        if (rest) yield restore(rest);
         return; // success
       } catch (err: any) {
         // GoogleGenerativeAIFetchError has .status; fall back to message scan
@@ -287,26 +293,29 @@ export const aiService = {
     }
   },
 
-  async generateReport(req: ReportRequest): Promise<object> {
+  /** Never pass customer data here: see phrasebook.service.ts for the only caller and why.
+   *  One structured answer: Gemini must return JSON that matches `schema`. Overload is retried, briefly. */
+  async json<T>(opts: { system: string; prompt: string; schema: object; maxTokens?: number }): Promise<T> {
     await rateLimiter.claim();
-    const model = getClient().getGenerativeModel({
-      model: 'gemini-2.0-flash',
-      systemInstruction: REPORT_SYSTEM_PROMPT,
+    const body = JSON.stringify({
+      systemInstruction: { parts: [{ text: opts.system }] },
+      contents: [{ role: 'user', parts: [{ text: opts.prompt }] }],
+      generationConfig: {
+        responseMimeType: 'application/json', responseSchema: opts.schema, temperature: 0.3,
+        maxOutputTokens: opts.maxTokens ?? 1200, thinkingConfig: { thinkingBudget: 0 },
+      },
     });
-
-    const fieldSummaries = req.fields.map(f => {
-      const vals = f.values;
-      if (!vals.length) return `${f.key}: no data`;
-      const mn = Math.min(...vals).toFixed(2);
-      const mx = Math.max(...vals).toFixed(2);
-      const avg = (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2);
-      return `${f.key}${f.unit ? ` (${f.unit})` : ''}: min=${mn} max=${mx} avg=${avg} samples=${vals.length}`;
-    }).join('\n');
-
-    const userPrompt = `Device: ${req.deviceName}\nPeriod: ${req.periodLabel}\n\nTelemetry summary:\n${fieldSummaries}`;
-    const result = await model.generateContent(userPrompt);
-    const text = result.response.text().trim()
-      .replace(/^```json\n?/, '').replace(/\n?```$/, '');
-    return JSON.parse(text);
+    let res!: Response;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await new Promise(r => setTimeout(r, 800 * 2 ** attempt));
+      res = await fetch(`${config.geminiUrl}/${config.geminiModel}:generateContent`, {
+        method: 'POST', body, signal: AbortSignal.timeout(25_000),
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': config.geminiApiKey },
+      });
+      if (res.status !== 500 && res.status !== 503) break;
+    }
+    if (!res.ok) throw Object.assign(new Error(`Gemini answered ${res.status}`), { status: res.status });
+    const data = await res.json() as any;
+    return JSON.parse((data.candidates?.[0]?.content?.parts ?? []).map((x: any) => x.text ?? '').join('')) as T;
   },
 };

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { authenticate } from '../middleware/auth.js';
+import { requirePermission } from '../middleware/auth.js';
 import { aiService, rateLimiter } from '../services/ai.service.js';
 import { checkDailyLimit, incrementDailyUsage, DAILY_LIMIT } from './generated-code.routes.js';
 import { Device } from '../models/Device.js';
@@ -17,7 +17,8 @@ const HARDWARE_LABELS: Record<string, string> = {
 function orionError(err: any): { status: number; message: string } {
   const s = err?.status ?? err?.response?.status ?? 0;
   if (s === 429) return { status: 429, message: 'Orion AI capacity reached. Please wait a moment.' };
-  return { status: 502, message: `Orion AI error: ${err?.message ?? String(err)}` };
+  console.error('[OrionAI]', err?.message ?? err); // provider messages can contain request details
+  return { status: 502, message: 'Orion AI could not answer. Please try again.' };
 }
 
 async function buildFirmwareReq(deviceId: string, orgId: string, hardware: string, hwConfig: Record<string, string | number>) {
@@ -34,9 +35,11 @@ async function buildFirmwareReq(deviceId: string, orgId: string, hardware: strin
     }
   }
 
-  const apiBase = process.env.API_BASE_URL ?? `http://localhost:${config.port}`;
+  const apiBase = process.env.API_BASE_URL ?? (config.isProduction ? config.frontendUrl : `http://localhost:${config.port}`);
   const apiHost = apiBase.replace(/^https?:\/\//, '').replace(/\/.*/, '');
-  const mqttBroker = (config.mqttBrokerUrl ?? '').replace(/^mqtt:\/\//, '').replace(/:.*/, '');
+  // The broker's address inside the server is no use to a device, and its password must not reach one.
+  const brokerHost = URL.canParse(config.mqttBrokerUrl) ? new URL(config.mqttBrokerUrl).hostname : '';
+  const mqttBroker = /^(localhost|127\.|\[?::1|[^.]+$)/.test(brokerHost) ? apiHost.replace(/:.*/, '') : brokerHost;
   const serial = device.serialNumber ?? String(device._id).slice(-8);
 
   return {
@@ -60,22 +63,24 @@ async function buildFirmwareReq(deviceId: string, orgId: string, hardware: strin
 export async function aiRoutes(app: FastifyInstance) {
 
   /* ── GET /ai/status ─────────────────────────────────────────────── */
-  app.get('/ai/status', { preHandler: authenticate }, async (_req, reply) => {
+  app.get('/ai/status', { preHandler: requirePermission('devices:read') }, async (_req, reply) => {
     return reply.send({ configured: aiService.isConfigured() });
   });
 
   /* ── POST /ai/codegen (non-streaming, kept for compat) ──────────── */
-  app.post('/ai/codegen', { preHandler: authenticate }, async (req, reply) => {
+  app.post('/ai/codegen', { preHandler: requirePermission('devices:write') }, async (req, reply) => {
     if (!aiService.isConfigured()) return reply.code(503).send({ error: 'Orion AI is not configured' });
     const { deviceId, hardware, config: hwConfig = {} } = req.body as any;
     if (!deviceId || !hardware) return reply.code(400).send({ error: 'deviceId and hardware are required' });
     if (!HARDWARE_LABELS[hardware]) return reply.code(400).send({ error: `Unknown hardware: ${hardware}` });
 
+    if (!checkDailyLimit(req.user.sub).allowed) return reply.code(429).send({ error: `Daily limit of ${DAILY_LIMIT} generations reached. Resets at midnight UTC.` });
     const fwReq = await buildFirmwareReq(deviceId, req.user.orgId, hardware, hwConfig);
     if (!fwReq) return reply.code(404).send({ error: 'Device not found' });
 
     try {
       const code = await aiService.generateFirmware(fwReq);
+      incrementDailyUsage(req.user.sub);
       return reply.send({ code });
     } catch (err: any) {
       const { status, message } = orionError(err);
@@ -84,7 +89,7 @@ export async function aiRoutes(app: FastifyInstance) {
   });
 
   /* ── POST /ai/codegen/stream (SSE) ──────────────────────────────── */
-  app.post('/ai/codegen/stream', { preHandler: authenticate }, async (req, reply) => {
+  app.post('/ai/codegen/stream', { preHandler: requirePermission('devices:write') }, async (req, reply) => {
     if (!aiService.isConfigured()) return reply.code(503).send({ error: 'Orion AI is not configured' });
 
     // Per-user daily limit
@@ -140,24 +145,6 @@ export async function aiRoutes(app: FastifyInstance) {
       send({ type: 'error', message });
     } finally {
       reply.raw.end();
-    }
-  });
-
-  /* ── POST /ai/report ─────────────────────────────────────────────── */
-  app.post('/ai/report', { preHandler: authenticate }, async (req, reply) => {
-    if (!aiService.isConfigured()) return reply.code(503).send({ error: 'Orion AI is not configured' });
-    const { deviceId, periodLabel, fields } = req.body as any;
-    if (!deviceId || !periodLabel || !fields?.length) {
-      return reply.code(400).send({ error: 'deviceId, periodLabel, and fields are required' });
-    }
-    const device = await Device.findOne({ _id: deviceId, orgId: req.user.orgId });
-    if (!device) return reply.code(404).send({ error: 'Device not found' });
-    try {
-      const report = await aiService.generateReport({ deviceName: device.name, periodLabel, fields });
-      return reply.send(report);
-    } catch (err: any) {
-      const { status, message } = orionError(err);
-      return reply.code(status).send({ error: message });
     }
   });
 }

@@ -20,6 +20,10 @@ export interface IRule extends Document {
   priority: string;
   createdBy: Schema.Types.ObjectId;
   lastFiredAt?: Date;
+  /** Why the last action did not go out; null once one succeeds. */
+  lastError?: string | null;
+  /** deviceId → when it last set this rule off. Each device has its own quiet period. */
+  firedAt?: Record<string, Date>;
   fireCount: number;
   createdAt: Date;
   updatedAt: Date;
@@ -49,6 +53,8 @@ const RuleSchema = new Schema<IRule>(
     priority: { type: String, enum: ['low', 'medium', 'high', 'critical'], default: 'medium' },
     createdBy: { type: Schema.Types.ObjectId, required: true, ref: 'User' },
     lastFiredAt: Date,
+    lastError: { type: String, default: null },
+    firedAt: { type: Schema.Types.Mixed, select: false },
     fireCount: { type: Number, default: 0 },
   },
   { timestamps: true }

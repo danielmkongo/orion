@@ -1,20 +1,22 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { APIProvider, Map, useMap } from '@vis.gl/react-google-maps';
-import apiClient from '@/api/client';
+import { OrionMap } from '@/components/map';
+import { geofenceApi } from '@/api/geofence';
+import { formatDistance } from '@/lib/geo';
+import apiClient, { errorMessage } from '@/api/client';
 import { devicesApi } from '@/api/devices';
 import { timeAgo } from '@/lib/utils';
+import { readPayload } from '@/lib/commands';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import {
-  Zap, Plus, Trash2, Bell, Terminal, Globe,
+  Zap, Plus, Pencil, Trash2, Bell, Terminal, Globe,
   Mail, MessageSquare, X, Check, ChevronLeft, ChevronRight,
-  Loader2, AlertCircle, Clock, Cpu, Activity,
-  MapPin, Circle, Pentagon, RotateCcw, Search, Radio,
+  Loader2, AlertCircle, Cpu, Activity,
+  Circle, Pentagon, Radio,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
-const MAP_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-const MAP_ID      = import.meta.env.VITE_GOOGLE_MAP_ID || 'DEMO_MAP_ID';
 
 /* ── Operator display ─────────────────────────────────── */
 const OPERATORS = [
@@ -31,13 +33,11 @@ const TRIGGER_TYPES = [
   { value: 'telemetry',      Icon: Activity,       label: 'Telemetry',      desc: 'Fires when data matches a condition' },
   { value: 'device_status',  Icon: Cpu,            label: 'Device Status',  desc: 'Fires on device online / offline'    },
   { value: 'location',       Icon: AlertCircle,    label: 'Location',       desc: 'Fires on geo-fence events'           },
-  { value: 'schedule',       Icon: Clock,          label: 'Schedule',       desc: 'Fires on a time interval'            },
 ];
 
 const ACTION_TYPES = [
   { value: 'alert',        Icon: AlertCircle,   label: 'Alert',        desc: 'Create an in-platform alert'  },
   { value: 'email',        Icon: Mail,          label: 'Email',        desc: 'Send an email notification'   },
-  { value: 'notification', Icon: Bell,          label: 'Notification', desc: 'Push notification'            },
   { value: 'sms',          Icon: MessageSquare, label: 'SMS',          desc: 'Send a text message'          },
   { value: 'command',       Icon: Terminal,      label: 'Command',      desc: 'Execute a device command'     },
   { value: 'webhook',       Icon: Globe,         label: 'Webhook',      desc: 'POST to an external URL'      },
@@ -60,379 +60,66 @@ interface LocationZone {
 
 type ZoneEvent = 'enter' | 'exit' | 'both';
 
-/* ── RuleMapInner — draw layer inside <Map> ───────────── */
-interface RuleMapInnerProps {
-  drawMode: 'circle' | 'polygon' | null;
-  drawnZone: LocationZone | null;
-  onComplete: (z: LocationZone) => void;
-  onPtAdded: (n: number) => void;
-  completeRef: React.MutableRefObject<() => void>;
-}
+/* ── Zone picker ──────────────────────────────────────── */
+const ZONE_EVENTS: Array<[ZoneEvent, string]> = [['enter', 'enters'], ['exit', 'leaves'], ['both', 'enters or leaves']];
 
-function RuleMapInner({ drawMode, drawnZone, onComplete, onPtAdded, completeRef }: RuleMapInnerProps) {
-  const map          = useMap();
-  const listenersRef = useRef<google.maps.MapsEventListener[]>([]);
-  const previewRef   = useRef<google.maps.Circle | google.maps.Polygon | null>(null);
-  const ptsRef       = useRef<{ lat: number; lng: number }[]>([]);
-  const blockRef     = useRef(false);
-
-  const clearPreview = useCallback(() => {
-    previewRef.current?.setMap(null);
-    previewRef.current = null;
-  }, []);
-
-  const clearListeners = useCallback(() => {
-    listenersRef.current.forEach(l => google.maps.event.removeListener(l));
-    listenersRef.current = [];
-    ptsRef.current = [];
-    blockRef.current = false;
-    if (map) map.setOptions({ draggableCursor: undefined });
-  }, [map]);
-
-  // Draw zone preview when drawnZone changes (e.g. radius update)
-  useEffect(() => {
-    clearPreview();
-    if (!map || !drawnZone) return;
-    if (drawnZone.type === 'circle' && drawnZone.center && drawnZone.radius) {
-      previewRef.current = new google.maps.Circle({
-        center: drawnZone.center, radius: drawnZone.radius,
-        fillColor: '#3B82F6', fillOpacity: 0.18,
-        strokeColor: '#3B82F6', strokeOpacity: 0.85, strokeWeight: 2,
-        map, zIndex: 3,
-      });
-    } else if (drawnZone.type === 'polygon' && (drawnZone.coordinates?.length ?? 0) >= 3) {
-      previewRef.current = new google.maps.Polygon({
-        paths: drawnZone.coordinates!,
-        fillColor: '#3B82F6', fillOpacity: 0.18,
-        strokeColor: '#3B82F6', strokeOpacity: 0.85, strokeWeight: 2,
-        map, zIndex: 3,
-      });
-    }
-    return clearPreview;
-  }, [map, drawnZone]);
-
-  // Draw mode listeners
-  useEffect(() => {
-    clearListeners();
-    if (!map || !drawMode) return;
-
-    map.setOptions({ draggableCursor: 'crosshair' });
-
-    if (drawMode === 'circle') {
-      completeRef.current = () => {};
-      const l = map.addListener('click', (e: google.maps.MapMouseEvent) => {
-        clearListeners();
-        const center = { lat: e.latLng!.lat(), lng: e.latLng!.lng() };
-        onComplete({ type: 'circle', center, radius: 500 });
-      });
-      listenersRef.current.push(l);
-    } else {
-      // Polygon with live filled preview
-      const poly = new google.maps.Polygon({
-        paths: [], fillColor: '#3B82F6', fillOpacity: 0.15,
-        strokeColor: '#3B82F6', strokeOpacity: 0.8, strokeWeight: 2,
-        map, zIndex: 4, clickable: false,
-      });
-
-      const doComplete = () => {
-        if (ptsRef.current.length >= 3) {
-          const coords = [...ptsRef.current];
-          poly.setMap(null);
-          clearListeners();
-          onComplete({ type: 'polygon', coordinates: coords });
-        }
-      };
-      completeRef.current = doComplete;
-
-      const clickL = map.addListener('click', (e: google.maps.MapMouseEvent) => {
-        if (blockRef.current) return;
-        const pt = { lat: e.latLng!.lat(), lng: e.latLng!.lng() };
-        ptsRef.current = [...ptsRef.current, pt];
-        poly.setPath(ptsRef.current);
-        onPtAdded(ptsRef.current.length);
-      });
-
-      const dblL = map.addListener('dblclick', (e: google.maps.MapMouseEvent) => {
-        e.stop?.();
-        blockRef.current = true;
-        if (ptsRef.current.length > 0) {
-          ptsRef.current = ptsRef.current.slice(0, -1);
-          poly.setPath(ptsRef.current);
-          onPtAdded(ptsRef.current.length);
-        }
-        doComplete();
-        setTimeout(() => { blockRef.current = false; }, 100);
-      });
-
-      listenersRef.current.push(clickL, dblL);
-    }
-
-    return clearListeners;
-  }, [map, drawMode]);
-
-  return null;
-}
-
-/* ── MapPanner — pans map to a geocoded result ────────── */
-function MapPanner({ target }: { target: { lat: number; lng: number } | null }) {
-  const map     = useMap();
-  const prevKey = useRef('');
-  useEffect(() => {
-    if (!map || !target) return;
-    const key = `${target.lat},${target.lng}`;
-    if (key === prevKey.current) return;
-    prevKey.current = key;
-    map.panTo(target);
-    map.setZoom(12);
-  }, [map, target]);
-  return null;
-}
-
-/* ── RuleLocationMap — full map draw panel ────────────── */
-interface RuleLocationMapProps {
+function RuleLocationMap({ zone, event, onChange }: {
   zone: LocationZone | null;
   event: ZoneEvent;
   onChange: (z: LocationZone | null, ev: ZoneEvent) => void;
-}
-
-function RuleLocationMap({ zone, event, onChange }: RuleLocationMapProps) {
-  const [drawMode, setDrawMode]   = useState<'circle' | 'polygon' | null>(null);
-  const [drawPts, setDrawPts]     = useState(0);
-  const [radius, setRadius]       = useState(zone?.radius ?? 500);
-  const completeRef               = useRef<() => void>(() => {});
-  const [geoSearch, setGeoSearch]   = useState('');
-  const [searching, setSearching]   = useState(false);
-  const [panTarget, setPanTarget]   = useState<{ lat: number; lng: number } | null>(null);
-
-  const geocode = useCallback(async () => {
-    if (!geoSearch.trim() || !MAP_API_KEY) return;
-    setSearching(true);
-    try {
-      const res  = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(geoSearch)}&key=${MAP_API_KEY}`);
-      const json = await res.json();
-      if (json.results?.[0]) {
-        const { lat, lng } = json.results[0].geometry.location;
-        setPanTarget({ lat, lng });
-      }
-    } catch { /* silent */ }
-    finally { setSearching(false); }
-  }, [geoSearch]);
-
-  const handleComplete = (z: LocationZone) => {
-    setDrawMode(null);
-    setDrawPts(0);
-    if (z.type === 'circle') setRadius(z.radius ?? 500);
-    onChange(z, event);
-  };
-
-  const handleRadiusChange = (r: number) => {
-    setRadius(r);
-    if (zone?.type === 'circle' && zone.center) {
-      onChange({ ...zone, radius: r }, event);
-    }
-  };
-
-  const handleReset = () => {
-    setDrawMode(null);
-    setDrawPts(0);
-    onChange(null, event);
-  };
-
-  const startDraw = (type: 'circle' | 'polygon') => {
-    onChange(null, event);
-    setDrawPts(0);
-    setDrawMode(type);
-  };
-
-  if (!MAP_API_KEY) {
-    return (
-      <div className="card p-4 text-center" style={{ borderStyle: 'dashed' }}>
-        <MapPin size={20} className="mx-auto mb-2 text-muted-foreground" />
-        <p className="text-[12px] text-muted-foreground">
-          Add <code className="font-mono text-[11px] bg-muted px-1">VITE_GOOGLE_MAPS_API_KEY</code> to enable the location picker.
-        </p>
-      </div>
-    );
-  }
+}) {
+  const [draw, setDraw] = useState<'circle' | 'polygon' | null>(null);
+  const { data: saved = [] } = useQuery({ queryKey: ['geofences'], queryFn: () => geofenceApi.list(), staleTime: 60_000 });
+  const zones = useMemo(() => (zone ? [{ ...zone, id: 'zone' }] : []), [zone]);
+  const [focus, setFocus] = useState(0);
+  const start = (type: 'circle' | 'polygon') => { onChange(null, event); setDraw(type); };
 
   return (
-    <div className="space-y-2">
-      {/* Draw type + reset controls */}
-      <div className="flex items-center gap-2">
-        {!zone ? (
-          <>
-            <span className="text-[11px] text-muted-foreground font-mono uppercase tracking-wider">Draw zone:</span>
-            <button
-              type="button"
-              onClick={() => startDraw('circle')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-mono uppercase tracking-wider transition-all ${
-                drawMode === 'circle'
-                  ? 'border-blue-500 bg-blue-500/10 text-blue-500'
-                  : 'border-border text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Circle size={11} /> Circle
-            </button>
-            <button
-              type="button"
-              onClick={() => startDraw('polygon')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-mono uppercase tracking-wider transition-all ${
-                drawMode === 'polygon'
-                  ? 'border-blue-500 bg-blue-500/10 text-blue-500'
-                  : 'border-border text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Pentagon size={11} /> Polygon
-            </button>
-          </>
-        ) : (
-          <>
-            <div className="flex items-center gap-2 flex-1">
-              <div style={{ width: 10, height: 10, borderRadius: zone.type === 'circle' ? '50%' : '2px', background: '#3B82F6', flexShrink: 0 }} />
-              <span className="text-[12px] font-medium text-foreground">
-                {zone.type === 'circle'
-                  ? `Circle · ${radius >= 1000 ? `${(radius / 1000).toFixed(1)}km` : `${radius}m`} radius`
-                  : `Polygon · ${zone.coordinates?.length} vertices`}
-              </span>
-            </div>
-            <button type="button" onClick={handleReset}
-              className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors">
-              <RotateCcw size={11} /> Reset
-            </button>
-          </>
+    <div className="space-y-3">
+      <div className="flex items-center gap-2 flex-wrap">
+        <button type="button" onClick={() => start('circle')} className={`btn btn-sm ${draw === 'circle' ? 'btn-on' : ''}`}><Circle size={12} /> Draw a circle</button>
+        <button type="button" onClick={() => start('polygon')} className={`btn btn-sm ${draw === 'polygon' ? 'btn-on' : ''}`}><Pentagon size={12} /> Draw a shape</button>
+        {saved.length > 0 && (
+          <select className="select" style={{ width: 'auto', height: 30, fontSize: 12 }} value="" aria-label="Use a saved zone"
+            onChange={e => {
+              const g = saved.find(x => x._id === e.target.value);
+              if (g) { setDraw(null); onChange({ type: g.type, center: g.center, radius: g.radius, coordinates: g.coordinates }, event); setFocus(n => n + 1); }
+            }}>
+            <option value="">Use a saved zone…</option>
+            {saved.map(g => <option key={g._id} value={g._id}>{g.name}</option>)}
+          </select>
         )}
       </div>
-
-      {/* Draw hint during polygon mode */}
-      {drawMode === 'polygon' && (
-        <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-blue-500/8 border border-blue-500/20">
-          <span className="text-[11px] text-blue-400 font-mono">
-            {drawPts < 3
-              ? `Click to add vertices (${drawPts} so far, need 3)`
-              : `${drawPts} vertices — double-click or press Done to close`}
-          </span>
-          {drawPts >= 3 && (
-            <button type="button" onClick={() => completeRef.current()}
-              className="px-2 py-0.5 bg-blue-500 text-white text-[10px] font-mono rounded">
-              DONE
-            </button>
-          )}
-          <button type="button" onClick={() => { setDrawMode(null); setDrawPts(0); }}
-            className="ml-auto text-[10px] text-muted-foreground hover:text-foreground font-mono">
-            CANCEL
-          </button>
-        </div>
-      )}
-
-      {drawMode === 'circle' && (
-        <div className="px-3 py-2 rounded-lg bg-blue-500/8 border border-blue-500/20">
-          <span className="text-[11px] text-blue-400 font-mono">Click on the map to place the circle center</span>
-        </div>
-      )}
-
-      {/* Radius control for circles */}
+      <OrionMap zones={zones} draw={draw} search switcher style={{ height: 300, border: '1px solid hsl(var(--border))' }}
+        focus={focus && zone ? { key: String(focus), zone } : null}
+        onDraw={z => { setDraw(null); onChange(z, event); }} onDrawCancel={() => setDraw(null)} />
       {zone?.type === 'circle' && (
-        <div className="flex items-center gap-3">
-          <label className="text-[11px] text-muted-foreground font-mono uppercase tracking-wider">Radius</label>
-          <input
-            type="range" min={100} max={50000} step={100}
-            value={radius} onChange={e => handleRadiusChange(Number(e.target.value))}
-            className="flex-1 accent-blue-500 h-1.5"
-          />
-          <span className="text-[11px] font-mono text-foreground w-16 text-right">
-            {radius >= 1000 ? `${(radius / 1000).toFixed(1)} km` : `${radius} m`}
-          </span>
-        </div>
+        <label className="flex items-center gap-3 text-[13px]">
+          Radius
+          <input type="range" min={50} max={50000} step={50} value={zone.radius ?? 500} className="flex-1" style={{ accentColor: 'hsl(var(--primary))' }}
+            onChange={e => onChange({ ...zone, radius: Number(e.target.value) }, event)} />
+          <span className="num" style={{ width: 64, textAlign: 'right' }}>{formatDistance(zone.radius ?? 500)}</span>
+        </label>
       )}
-
-      {/* Map */}
-      <APIProvider apiKey={MAP_API_KEY}>
-        {/* Location search */}
-        <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-          <div style={{ display: 'flex', flex: 1, alignItems: 'center', gap: 6, height: 32, padding: '0 8px', border: '1px solid hsl(var(--border))', background: 'hsl(var(--surface))' }}>
-            <Search size={12} style={{ color: 'hsl(var(--muted-fg))', flexShrink: 0 }} />
-            <input
-              value={geoSearch}
-              onChange={e => setGeoSearch(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') geocode(); }}
-              placeholder="Search location to zoom…"
-              style={{ border: 0, outline: 0, background: 'transparent', color: 'hsl(var(--fg))', fontFamily: 'var(--font-sans)', fontSize: 12, width: '100%' }}
-            />
-          </div>
-          <button
-            type="button"
-            onClick={geocode}
-            disabled={searching}
-            className="btn btn-sm btn-ghost"
-            style={{ gap: 4, minWidth: 48 }}
-          >
-            <MapPin size={12} /> {searching ? '…' : 'Go'}
-          </button>
+      <div className="flex items-center gap-2 flex-wrap text-[13px]">
+        <span>Act when a device</span>
+        <div className="seg">
+          {ZONE_EVENTS.map(([id, text]) => <button key={id} type="button" className={event === id ? 'on' : ''} onClick={() => onChange(zone, id)}>{text}</button>)}
         </div>
-        <div style={{ height: 260, border: '1px solid hsl(var(--border))', overflow: 'hidden', position: 'relative' }}>
-          <Map
-            mapId={MAP_ID}
-            defaultCenter={{ lat: 20, lng: 10 }}
-            defaultZoom={2}
-            mapTypeId="satellite"
-            gestureHandling="greedy"
-            streetViewControl={false}
-            mapTypeControl={false}
-            fullscreenControl={false}
-            style={{ width: '100%', height: '100%' }}
-          >
-            <MapPanner target={panTarget} />
-            <RuleMapInner
-              drawMode={drawMode}
-              drawnZone={zone}
-              onComplete={handleComplete}
-              onPtAdded={setDrawPts}
-              completeRef={completeRef}
-            />
-          </Map>
-          {!zone && !drawMode && (
-            <div style={{
-              position: 'absolute', inset: 0, display: 'flex', alignItems: 'center',
-              justifyContent: 'center', pointerEvents: 'none',
-            }}>
-              <div style={{
-                background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(4px)',
-                padding: '8px 16px', color: '#fff',
-                fontFamily: 'var(--font-mono)', fontSize: 11, letterSpacing: '0.1em',
-              }}>
-                SELECT CIRCLE OR POLYGON ABOVE TO DRAW A ZONE
-              </div>
-            </div>
-          )}
-        </div>
-      </APIProvider>
-
-      {/* Alert event selector */}
-      <div className="flex items-center gap-2 pt-1">
-        <span className="text-[12px] text-muted-foreground">Alert when device</span>
-        <div className="flex gap-1">
-          {(['enter', 'exit', 'both'] as ZoneEvent[]).map(ev => (
-            <button key={ev} type="button" onClick={() => onChange(zone, ev)}
-              className={`px-3 py-1 rounded-lg border text-[11px] font-mono uppercase tracking-wider transition-all ${
-                event === ev
-                  ? 'border-blue-500 bg-blue-500/10 text-blue-500'
-                  : 'border-border text-muted-foreground hover:text-foreground'
-              }`}>
-              {ev}s
-            </button>
-          ))}
-        </div>
-        <span className="text-[12px] text-muted-foreground">this zone</span>
+        <span>this zone</span>
       </div>
     </div>
   );
 }
 
+const ZONE_TEXT: Record<string, string> = { in_zone: 'enters a zone', out_zone: 'leaves a zone', zone_change: 'enters or leaves a zone' };
+
 /* ── Rule card ────────────────────────────────────────── */
-function RuleCard({ rule, onToggle, onDelete }: {
+function RuleCard({ rule, onToggle, onEdit, onDelete }: {
   rule: any;
+  onEdit: () => void;
   onToggle: (id: string) => void;
-  onDelete: (id: string) => void;
+  onDelete: () => void;
 }) {
   const actionIcon = ACTION_TYPES.find(a => a.value === rule.actions?.[0]?.type)?.Icon ?? Bell;
   const ActionIcon = actionIcon;
@@ -461,9 +148,10 @@ function RuleCard({ rule, onToggle, onDelete }: {
             {rule.conditions?.map((cond: any, ci: number) => {
               const op = OPERATORS.find(o => o.value === cond.operator);
               return (
-                <span key={ci} className="mono" style={{ fontSize: 11, padding: '3px 8px', border: '1px solid hsl(var(--border))', background: 'hsl(var(--surface-raised))' }}>
-                  {cond.field} <span className="acc">{op?.symbol ?? cond.operator}</span> {String(cond.value)}
-                </span>
+                <Fragment key={ci}>{ci > 0 && <span className="dim" style={{ fontSize: 11 }}>{rule.conditionLogic === 'or' ? 'or' : 'and'}</span>}
+                <span className="mono" style={{ fontSize: 11, padding: '3px 8px', border: '1px solid hsl(var(--border))', background: 'hsl(var(--surface-raised))' }}>
+                  {ZONE_TEXT[cond.operator] ?? <>{cond.field} <span className="acc">{op?.symbol ?? cond.operator}</span> {String(cond.value)}</>}
+                </span></Fragment>
               );
             })}
             {rule.conditions?.length > 0 && <span className="mono faint" style={{ fontSize: 11 }}>→</span>}
@@ -475,8 +163,9 @@ function RuleCard({ rule, onToggle, onDelete }: {
           </div>
           <p className="mono faint" style={{ fontSize: 10.5, marginTop: 8 }}>
             {rule.fireCount > 0 ? `Fired ${rule.fireCount}×` : 'Never fired'}
-            {rule.lastFiredAt ? ` · Last: ${timeAgo(rule.lastFiredAt)}` : ''}
+            {rule.lastFiredAt ? `, last ${timeAgo(rule.lastFiredAt)}` : ''}
           </p>
+          {rule.lastError && <p role="alert" style={{ fontSize: 12, margin: '6px 0 0', color: 'hsl(var(--bad))' }}>The last action did not go out. {rule.lastError}</p>}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -485,7 +174,14 @@ function RuleCard({ rule, onToggle, onDelete }: {
             <span />
           </label>
           <button
-            onClick={() => { if (confirm('Delete this rule?')) onDelete(rule._id); }}
+            onClick={onEdit} aria-label={`Edit ${rule.name}`} title="Edit"
+            className="btn btn-ghost btn-sm btn-icon"
+            style={{ color: 'hsl(var(--muted-fg))' }}
+          >
+            <Pencil size={13} />
+          </button>
+          <button
+            onClick={onDelete} aria-label={`Delete ${rule.name}`} title="Delete"
             className="btn btn-ghost btn-sm btn-icon"
             style={{ color: 'hsl(var(--muted-fg))' }}
           >
@@ -529,51 +225,69 @@ function Steps({ current }: { current: number }) {
 }
 
 /* ── Rule modal ───────────────────────────────────────── */
-function CreateRuleModal({ onClose }: { onClose: () => void }) {
+/** Waiting time before the same device can set the rule off again, in seconds. */
+const QUIET = [[0, 'No wait: every reading'], [60, '1 minute'], [300, '5 minutes'], [1800, '30 minutes'], [3600, '1 hour'], [21600, '6 hours'], [86400, '1 day']] as const;
+const EVENT_OF: Record<string, ZoneEvent> = { in_zone: 'enter', out_zone: 'exit', zone_change: 'both' };
+const text = (v: unknown) => (v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+
+function zoneOf(rule: any): LocationZone | null {
+  const v = rule?.conditions?.[0]?.value;
+  try { return typeof v === 'string' ? JSON.parse(v) : v ?? null; } catch { return null; }
+}
+
+/** Creates a rule, or changes an existing one. */
+function RuleModal({ rule, onClose }: { rule?: any; onClose: () => void }) {
+  const action = rule?.actions?.[0];
+  const old = action?.config ?? {};
   const queryClient = useQueryClient();
   const [step, setStep] = useState(1);
 
   // Step 1 — Trigger
-  const [triggerType, setTriggerType] = useState('telemetry');
-  const [deviceScope, setDeviceScope] = useState('all');
-  const [scopeDeviceId, setScopeDevice] = useState('');
+  const [triggerType, setTriggerType] = useState<string>(rule?.triggerType ?? 'telemetry');
+  const [deviceScope, setDeviceScope] = useState(rule?.deviceIds?.length ? 'specific' : 'all');
+  const [scopeIds, setScopeIds] = useState<string[]>((rule?.deviceIds ?? []).map(String));
 
   // Step 2 — Conditions
-  const [conditions, setConditions] = useState([
-    { field: '', operator: 'gt', value: '', logic: 'and' as 'and' | 'or' },
-  ]);
+  const [conditions, setConditions] = useState<Array<{ field: string; operator: string; value: string }>>(
+    rule?.triggerType === 'telemetry' && rule.conditions?.length
+      ? rule.conditions.map((c: any) => ({ field: c.field ?? '', operator: c.operator ?? 'gt', value: text(c.value) }))
+      : [{ field: '', operator: 'gt', value: '' }],
+  );
+  const [logic, setLogic] = useState<'and' | 'or'>(rule?.conditionLogic ?? 'and');
+  const [statusValue, setStatusValue] = useState<'offline' | 'online'>(rule?.triggerType === 'device_status' && rule.conditions?.[0]?.value === 'online' ? 'online' : 'offline');
   const [locationCond, setLocationCond] = useState<{ zone: LocationZone | null; event: ZoneEvent }>({
-    zone: null, event: 'enter',
+    zone: rule?.triggerType === 'location' ? zoneOf(rule) : null, event: EVENT_OF[rule?.conditions?.[0]?.operator] ?? 'enter',
   });
 
   // Step 3 — Action
-  const [actionType, setActionType] = useState('alert');
+  const [actionType, setActionType] = useState<string>(action?.type ?? 'alert');
   const [actionConfig, setActionConfig] = useState<Record<string, string>>({
-    severity: 'warning', title: '', message: '',
-    email: '', subject: '', body: '',
-    phone: '', smsMessage: '',
-    mqttTopic: '', mqttPayload: '',
-    commandDeviceId: '', commandName: '', commandPayload: '{}',
-    webhookUrl: '', webhookMethod: 'POST', webhookBody: '',
+    severity: old.severity ?? 'warning', title: text(old.title), message: action?.type === 'alert' || action?.type === 'notification' ? text(old.message) : '',
+    email: action?.type === 'email' ? text(old.to) : '', subject: text(old.subject), body: action?.type === 'email' ? text(old.body) : '',
+    phone: action?.type === 'sms' ? text(old.to ?? old.phone) : '', smsMessage: action?.type === 'sms' ? text(old.message ?? old.body) : '',
+    mqttTopic: text(old.topic), mqttPayload: action?.type === 'mqtt_publish' ? text(old.payload) : '',
+    commandDeviceId: text(old.deviceId), commandName: action?.type === 'command' ? text(old.name) : '', commandPayload: action?.type === 'command' ? text(old.payload) || '{}' : '{}',
+    webhookUrl: text(old.url), webhookMethod: old.method ?? 'POST', webhookBody: action?.type === 'webhook' ? text(old.body) : '',
   });
 
   // Step 4 — Settings
-  const [ruleName, setRuleName] = useState('');
-  const [description, setDescription] = useState('');
-  const [priority, setPriority] = useState<Priority>('medium');
+  const [ruleName, setRuleName] = useState<string>(rule?.name ?? '');
+  const [description, setDescription] = useState<string>(rule?.description ?? '');
+  const [priority, setPriority] = useState<Priority>(rule?.priority ?? 'medium');
+  const [quiet, setQuiet] = useState<number>(rule?.cooldownSeconds ?? 300);
 
   const [loading, setLoading] = useState(false);
 
   const { data: devicesData } = useQuery({
     queryKey: ['devices', 'rules-page'],
-    queryFn: () => devicesApi.list({ limit: 100 }),
+    queryFn: () => devicesApi.list({ limit: 500 }),
   });
   const devices = devicesData?.devices ?? [];
 
   const updCond = (i: number, patch: Partial<typeof conditions[0]>) =>
     setConditions(prev => prev.map((c, idx) => idx === i ? { ...c, ...patch } : c));
 
-  const addCond = () => setConditions(prev => [...prev, { field: '', operator: 'gt', value: '', logic: 'and' }]);
+  const addCond = () => setConditions(prev => [...prev, { field: '', operator: 'gt', value: '' }]);
   const removeCond = (i: number) => setConditions(prev => prev.filter((_, idx) => idx !== i));
 
   const updAction = (k: string, v: string) => setActionConfig(prev => ({ ...prev, [k]: v }));
@@ -582,12 +296,14 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
     const builtConditions = triggerType === 'location'
       ? (locationCond.zone ? [{
           field: 'location',
-          operator: locationCond.event === 'exit' ? 'out_zone' : 'in_zone',
+          operator: { enter: 'in_zone', exit: 'out_zone', both: 'zone_change' }[locationCond.event],
           value: JSON.stringify(locationCond.zone),
         }] : [])
+      : triggerType === 'device_status'
+      ? [{ field: 'status', operator: 'eq', value: statusValue }]
       : conditions.filter(c => c.field.trim()).map(c => ({
-          field: c.field, operator: c.operator,
-          value: parseFloat(c.value) || c.value,
+          field: c.field.trim(), operator: c.operator,
+          value: c.value.trim() !== '' && Number.isFinite(Number(c.value)) ? Number(c.value) : c.value,
         }));
 
     return {
@@ -596,9 +312,12 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
       triggerType,
       priority,
       conditions: builtConditions,
-      conditionLogic: 'and',
-      actions: [buildAction()],
-      isEnabled: true,
+      conditionLogic: logic,
+      deviceIds: deviceScope === 'specific' ? scopeIds : [],
+      cooldownSeconds: quiet,
+      // The form shows one action. Any others the rule already has are kept as they are.
+      actions: [buildAction(), ...(rule?.actions ?? []).slice(1)],
+      ...(rule ? {} : { isEnabled: true }),
     };
   };
 
@@ -614,16 +333,36 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** What is missing on a step, so the reader finds out there and not at the end. */
+  const missing = (n: number): string => {
+    if (n === 1 && deviceScope === 'specific' && !scopeIds.length) return 'Choose at least one device';
+    if (n === 2 && triggerType === 'location' && !locationCond.zone) return 'Draw a zone on the map';
+    if (n === 2 && triggerType === 'telemetry' && !conditions.every(c => c.field.trim() && c.value.trim())) return 'Fill in the field and value of every condition';
+    if (n === 3) {
+      if (actionType === 'email' && !actionConfig.email.trim()) return 'Enter an email address';
+      if (actionType === 'sms' && !actionConfig.phone.trim()) return 'Enter a phone number';
+      if (actionType === 'webhook' && !/^https:\/\//.test(actionConfig.webhookUrl)) return 'Enter a web address starting with https://';
+      if (actionType === 'command' && !actionConfig.commandName.trim()) return 'Enter the command to send';
+      if (actionType === 'command') { try { readPayload(actionConfig.commandPayload); } catch { return 'The command payload is not valid JSON'; } }
+      if (actionType === 'mqtt_publish' && !actionConfig.mqttTopic.trim()) return 'Enter an MQTT topic';
+    }
+    return '';
+  };
+  const next = () => { const problem = missing(step); if (problem) toast.error(problem); else setStep(s => s + 1); };
+
+  const scoped = deviceScope === 'specific' ? devices.filter((d: any) => scopeIds.includes(d._id)) : devices;
+  const knownFields = [...new Set(scoped.flatMap((d: any) => (d.meta?.dataSchema?.fields ?? []).map((f: any) => f.key as string)).filter(Boolean))];
+
   const handleSubmit = async () => {
     if (!ruleName.trim()) { toast.error('Enter a rule name'); return; }
-    if (conditions.every(c => !c.field.trim())) { toast.error('Add at least one condition'); return; }
     setLoading(true);
     try {
-      await apiClient.post('/rules', buildPayload());
-      toast.success('Rule created');
+      if (rule) await apiClient.patch(`/rules/${rule._id}`, buildPayload());
+      else await apiClient.post('/rules', buildPayload());
+      toast.success(rule ? 'Rule saved' : 'Rule created');
       queryClient.invalidateQueries({ queryKey: ['rules'] });
       onClose();
-    } catch { toast.error('Failed to create rule'); }
+    } catch (err) { toast.error(errorMessage(err, 'The rule could not be saved')); }
     finally { setLoading(false); }
   };
 
@@ -645,7 +384,7 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-border flex-shrink-0 bg-surface/60">
           <div>
-            <h2 className="text-[16px] font-semibold text-foreground">Create Automation Rule</h2>
+            <h2 className="text-[16px] font-semibold text-foreground">{rule ? 'Edit rule' : 'New rule'}</h2>
             <p className="text-[12px] text-muted-foreground mt-0.5">
               {step === 1 ? 'Choose what triggers this rule' :
                step === 2 ? 'Define the conditions that must be met' :
@@ -689,7 +428,7 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
               <div>
                 <label className="block text-[13px] font-medium text-foreground mb-2">Device Scope</label>
                 <div className="flex gap-2 mb-3">
-                  {[{v:'all',l:'All Devices'},{v:'specific',l:'Specific Device'}].map(({v,l}) => (
+                  {[{v:'all',l:'All devices'},{v:'specific',l:'Chosen devices'}].map(({v,l}) => (
                     <button
                       key={v} type="button" onClick={() => setDeviceScope(v)}
                       className={`flex-1 py-2 rounded-xl border text-[12px] font-medium transition-all ${
@@ -703,10 +442,16 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
                   ))}
                 </div>
                 {deviceScope === 'specific' && (
-                  <select value={scopeDeviceId} onChange={e => setScopeDevice(e.target.value)} className="select">
-                    <option value="">Select device…</option>
-                    {devices.map((d: any) => <option key={d._id} value={d._id}>{d.name}</option>)}
-                  </select>
+                  <div className="panel" style={{ maxHeight: 180, overflowY: 'auto' }}>
+                    {devices.map((d: any) => (
+                      <label key={d._id} className="flex items-center gap-2 text-[13px]" style={{ padding: '7px 12px', cursor: 'pointer' }}>
+                        <input type="checkbox" checked={scopeIds.includes(d._id)} style={{ accentColor: 'hsl(var(--primary))' }}
+                          onChange={e => setScopeIds(ids => (e.target.checked ? [...ids, d._id] : ids.filter(x => x !== d._id)))} />
+                        {d.name}
+                      </label>
+                    ))}
+                    {!devices.length && <p className="dim" style={{ padding: 12, fontSize: 13 }}>No devices yet.</p>}
+                  </div>
                 )}
               </div>
             </motion.div>
@@ -731,10 +476,21 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
             </motion.div>
           )}
 
-          {step === 2 && triggerType !== 'location' && (
+          {step === 2 && triggerType === 'device_status' && (
+            <div className="space-y-4">
+              <p className="text-[13px] font-medium text-foreground">Act when a device:</p>
+              <div className="seg">
+                <button type="button" className={statusValue === 'offline' ? 'on' : ''} onClick={() => setStatusValue('offline')}>goes offline</button>
+                <button type="button" className={statusValue === 'online' ? 'on' : ''} onClick={() => setStatusValue('online')}>comes online</button>
+              </div>
+            </div>
+          )}
+
+          {step === 2 && triggerType === 'telemetry' && (
             <motion.div key="s2" initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
               <p className="text-[13px] font-medium text-foreground">When these conditions are met:</p>
 
+              <datalist id="rule-fields">{knownFields.map(f => <option key={f} value={f} />)}</datalist>
               <div className="space-y-3">
                 {conditions.map((cond, i) => (
                   <div key={i} className="space-y-2">
@@ -742,10 +498,10 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
                       <div className="flex justify-center">
                         <button
                           type="button"
-                          onClick={() => updCond(i, { logic: cond.logic === 'and' ? 'or' : 'and' })}
+                          onClick={() => setLogic(l => (l === 'and' ? 'or' : 'and'))}
                           className="px-4 py-1 rounded-full border border-border bg-muted text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground hover:border-border-strong transition-colors"
                         >
-                          {cond.logic}
+                          {logic}
                         </button>
                       </div>
                     )}
@@ -755,6 +511,7 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
                         <input
                           className="input text-[13px] font-mono"
                           placeholder="e.g. temperature"
+                          list="rule-fields"
                           value={cond.field}
                           onChange={e => updCond(i, { field: e.target.value })}
                         />
@@ -804,7 +561,7 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
 
               <div className="bg-muted/40 rounded-xl p-3">
                 <p className="text-[11px] text-muted-foreground">
-                  <strong className="text-foreground">Tip:</strong> Click the AND / OR button between conditions to toggle the logic operator.
+                  <strong className="text-foreground">Tip:</strong> Click AND / OR to choose whether all conditions must be met or any one of them.
                 </p>
               </div>
             </motion.div>
@@ -903,7 +660,7 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
                     <div>
                       <label className="block text-[12px] font-medium text-foreground mb-1.5">Target Device</label>
                       <select value={actionConfig.commandDeviceId} onChange={e => updAction('commandDeviceId', e.target.value)} className="select">
-                        <option value="">Select device…</option>
+                        <option value="">The device that set off the rule</option>
                         {devices.map((d: any) => <option key={d._id} value={d._id}>{d.name}</option>)}
                       </select>
                     </div>
@@ -994,6 +751,13 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
                     ))}
                   </div>
                 </div>
+                <div>
+                  <label className="block text-[13px] font-medium text-foreground mb-1.5" htmlFor="rule-quiet">Wait before firing again, per device</label>
+                  <select id="rule-quiet" className="select" value={quiet} onChange={e => setQuiet(Number(e.target.value))}>
+                    {QUIET.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    {!QUIET.some(([v]) => v === quiet) && <option value={quiet}>{quiet} seconds</option>}
+                  </select>
+                </div>
               </div>
 
               {/* Summary */}
@@ -1006,7 +770,7 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
                   </div>
                   <div>
                     <p className="text-muted-foreground text-[11px]">Scope</p>
-                    <p className="text-foreground font-medium">{deviceScope === 'all' ? 'All devices' : 'Specific device'}</p>
+                    <p className="text-foreground font-medium">{deviceScope === 'all' ? 'All devices' : scoped.length === 1 ? (scoped[0] as any)?.name : `${scopeIds.length} devices`}</p>
                   </div>
                   <div>
                     <p className="text-muted-foreground text-[11px]">Conditions</p>
@@ -1015,6 +779,7 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
                         ? locationCond.zone
                           ? `${locationCond.zone.type} zone · ${locationCond.event}`
                           : 'No zone drawn'
+                        : triggerType === 'device_status' ? `Device ${statusValue}`
                         : `${conditions.filter(c => c.field).length} condition(s)`}
                     </p>
                   </div>
@@ -1040,14 +805,14 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
           <div className="flex items-center gap-2">
             <button onClick={onClose} className="btn btn-ghost text-muted-foreground">Cancel</button>
             {step < 4 ? (
-              <button onClick={() => setStep(s => s + 1)} className="btn btn-primary">
+              <button onClick={next} className="btn btn-primary">
                 Continue <ChevronRight size={15} />
               </button>
             ) : (
               <button onClick={handleSubmit} disabled={loading} className="btn btn-primary">
                 {loading
-                  ? <><Loader2 size={14} className="animate-spin" /> Creating…</>
-                  : <><Check size={14} /> Create Rule</>
+                  ? <><Loader2 size={14} className="animate-spin" /> Saving…</>
+                  : <><Check size={14} /> {rule ? 'Save changes' : 'Create rule'}</>
                 }
               </button>
             )}
@@ -1060,7 +825,8 @@ function CreateRuleModal({ onClose }: { onClose: () => void }) {
 
 /* ── Main page ────────────────────────────────────────── */
 export function RulesPage() {
-  const [showModal, setShowModal] = useState(false);
+  const [editing, setEditing] = useState<{ rule?: any } | null>(null);
+  const [removing, setRemoving] = useState<any>(null);
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery({
@@ -1071,6 +837,7 @@ export function RulesPage() {
   const toggleMutation = useMutation({
     mutationFn: (id: string) => apiClient.post(`/rules/${id}/toggle`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['rules'] }),
+    onError: err => toast.error(errorMessage(err, 'The rule could not be changed')),
   });
 
   const deleteMutation = useMutation({
@@ -1079,6 +846,7 @@ export function RulesPage() {
       toast.success('Rule deleted');
       queryClient.invalidateQueries({ queryKey: ['rules'] });
     },
+    onError: err => toast.error(errorMessage(err, 'The rule could not be deleted')),
   });
 
   const rules = data?.data ?? [];
@@ -1097,7 +865,7 @@ export function RulesPage() {
           </p>
         </div>
         <div style={{ gridColumn: 3, display: 'flex', alignItems: 'flex-end', gap: 8, paddingBottom: 20 }}>
-          <button onClick={() => setShowModal(true)} className="btn btn-primary btn-sm" style={{ gap: 6 }}>
+          <button onClick={() => setEditing({})} className="btn btn-primary btn-sm" style={{ gap: 6 }}>
             <Plus size={13} /> New rule
           </button>
         </div>
@@ -1115,7 +883,7 @@ export function RulesPage() {
           <p className="dim" style={{ fontSize: 13, marginBottom: 20, maxWidth: '40ch', margin: '0 auto 20px' }}>
             Create automation rules to trigger alerts, emails, commands, or webhooks when device conditions are met.
           </p>
-          <button onClick={() => setShowModal(true)} className="btn btn-primary" style={{ gap: 6 }}>
+          <button onClick={() => setEditing({})} className="btn btn-primary" style={{ gap: 6 }}>
             <Plus size={13} /> Create first rule
           </button>
         </div>
@@ -1126,15 +894,20 @@ export function RulesPage() {
               key={rule._id}
               rule={rule}
               onToggle={id => toggleMutation.mutate(id)}
-              onDelete={id => deleteMutation.mutate(id)}
+              onEdit={() => setEditing({ rule })}
+              onDelete={() => setRemoving(rule)}
             />
           ))}
         </div>
       )}
 
       <AnimatePresence>
-        {showModal && <CreateRuleModal onClose={() => setShowModal(false)} />}
+        {editing && <RuleModal rule={editing.rule} onClose={() => setEditing(null)} />}
       </AnimatePresence>
+      {removing && (
+        <ConfirmModal title={`Delete ${removing.name}?`} message="Its alerts and messages stop. Alerts it already raised stay in the list." confirmLabel="Delete rule" danger
+          onConfirm={() => { deleteMutation.mutate(removing._id); setRemoving(null); }} onCancel={() => setRemoving(null)} />
+      )}
     </div>
   );
 }

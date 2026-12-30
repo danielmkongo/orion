@@ -52,6 +52,12 @@ export interface JwtPayload {
   email: string;
   orgId: string;
   role: UserRole;
+  /** Session id; lets one browser be signed out immediately. */
+  sid?: string;
+  /** Set by the API: member of the public demo, which is read-only. */
+  demo?: boolean;
+  /** Set by the API: may open the overseer console. */
+  platform?: boolean;
   iat?: number;
   exp?: number;
 }

@@ -4,17 +4,17 @@
  * Orion branding is the primary discovery surface for new users.
  */
 
-import React, { useState, useEffect, useRef, createContext, useContext } from 'react';
+import { Gauge } from '@/components/charts/Gauge';
+import React, { useState, useEffect, useMemo, useRef, createContext, useContext } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { publicClient } from '@/api/publicClient';
 import { LineChart, BarChart } from '@/components/charts/Charts';
-import { formatDeviceTs, type DeviceTzInfo } from '@/lib/utils';
-import { APIProvider, Map, AdvancedMarker, useMap } from '@vis.gl/react-google-maps';
+import type { DeviceTzInfo } from '@/lib/utils';
+import { OrionMap } from '@/components/map';
+import { readLocation } from '@/lib/geo';
 import { BarChart2, TableProperties, Sun, Moon, Monitor, Download } from 'lucide-react';
 
-const GMAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-const GMAPS_ID  = import.meta.env.VITE_GOOGLE_MAP_ID || 'DEMO_MAP_ID';
 
 /* ── Design tokens ───────────────────────────────────────────────────── */
 type Theme = 'light' | 'dark' | 'system';
@@ -467,7 +467,7 @@ function DeviceShareView({ token, data }: { token: string; data: any }) {
                 <div style={{ background: T.surface, border: `1px solid ${T.border}`, overflow: 'hidden' }}>
                   {telemView === 'chart'
                     ? <DeviceChart token={token} fields={chartFields} colors={chartFields.map(k => fieldColors[k] ?? T.primary)} from={fromTs} to={customToTs} T={T} fieldLabel={fieldLabel} chartType={multiMode ? 'line' : fm?.chartType} device={device as any} />
-                    : <DeviceTable token={token} field={primaryField} schemaFields={schemaFields} from={fromTs} to={customToTs} T={T} fieldLabel={fieldLabel} />}
+                    : <DeviceTable tz={(device as any)?.timezone || undefined} token={token} field={primaryField} schemaFields={schemaFields} from={fromTs} to={customToTs} T={T} fieldLabel={fieldLabel} />}
                 </div>
               </div>
             )}
@@ -516,7 +516,7 @@ function DeviceShareView({ token, data }: { token: string; data: any }) {
                     </div>
                   </div>
                   <div style={{ border: `1px solid ${T.border}`, overflow: 'hidden', minHeight: 280 }}>
-                    <ShareMap devices={[device]} geofences={[]} mapTypeId="satellite" T={T} />
+                    <ShareMap devices={[device]} geofences={[]} T={T} />
                   </div>
                 </div>
               </div>
@@ -548,7 +548,7 @@ function DeviceShareView({ token, data }: { token: string; data: any }) {
                                 color: cmd.status === 'executed' ? T.good : cmd.status === 'failed' ? T.bad : T.fgMuted,
                               }}>{cmd.status?.toUpperCase()}</span>
                             </td>
-                            <td style={{ padding: '10px 16px', color: T.fgMuted, borderBottom: `1px solid ${T.border}` }}>{new Date(cmd.createdAt).toLocaleString('en', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'UTC' })}</td>
+                            <td style={{ padding: '10px 16px', color: T.fgMuted, borderBottom: `1px solid ${T.border}` }}>{new Date(cmd.createdAt).toLocaleString('en', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}</td>
                           </tr>
                         ))}
                     </tbody>
@@ -689,7 +689,7 @@ function PageWidgetCard({ widget, data, T, allowExports, contentH, deviceSchemas
     } else {
       const pts: any[] = Array.isArray(data) ? data : [];
       // Public viewer doesn't have device tz/format info per widget — default to device-tz-as-stored convention (Africa/Nairobi)
-      const rows = pts.map(p => `"${formatDeviceTs(p.ts, { timezone: 'Africa/Nairobi', timestampFormat: 'wallclock' }, 'Africa/Nairobi')}","${p.value}"`);
+      const rows = pts.map(p => `"${new Date(p.ts).toISOString()}","${p.value}"`);
       const field = widget.field ?? widget.type;
       downloadCsv(`${field}-${new Date().toISOString().slice(0,10)}.csv`, ['timestamp', field], rows as any);
     }
@@ -749,7 +749,7 @@ function PageWidgetContent({ widget, data, T, contentH = 200, fieldLabel: fl }: 
         <div style={{ fontFamily: T.fontDisplay, fontSize: `clamp(24px,${Math.max(3, contentH / 8)}px,60px)`, lineHeight: 1, color: T.primary, letterSpacing: '-0.02em' }}>
           {val !== undefined ? Number(val).toFixed(2) : <span style={{ fontSize: 22, color: T.fgFaint }}>—</span>}
         </div>
-        {data?.timestamp && <div style={{ fontSize: 9, fontFamily: T.fontMono, color: T.fgFaint }}>updated {new Date(data.timestamp).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'UTC' })}</div>}
+        {data?.timestamp && <div style={{ fontSize: 9, fontFamily: T.fontMono, color: T.fgFaint }}>updated {new Date(data.timestamp).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}</div>}
       </div>
     );
   }
@@ -779,26 +779,7 @@ function PageWidgetContent({ widget, data, T, contentH = 200, fieldLabel: fl }: 
   }
 
   if (widget.type === 'gauge') {
-    const val = data?.fields?.[widget.field];
-    const cfgMin = (widget.config?.min as number) ?? 0;
-    const cfgMax = (widget.config?.max as number) ?? 100;
-    const pct = val !== undefined ? Math.min(100, Math.max(0, ((val - cfgMin) / (cfgMax - cfgMin)) * 100)) : 0;
-    const scale = Math.min(1, contentH / 150);
-    const r = 56 * scale; const cx = 80; const cy = 76;
-    const start = Math.PI * 0.75; const end = Math.PI * 2.25;
-    const arc = (a: number) => ({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
-    const s = arc(start); const e = arc(end); const a = arc(start + (end - start) * (pct / 100));
-    const large = pct > 50 ? 1 : 0;
-    return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', padding: 8 }}>
-        <svg viewBox="0 0 160 115" style={{ width: '100%', maxWidth: Math.min(160, contentH * 1.4), height: 'auto' }}>
-          <path d={`M ${s.x} ${s.y} A ${r} ${r} 0 1 1 ${e.x} ${e.y}`} fill="none" stroke={T.border} strokeWidth={10} strokeLinecap="round" />
-          {pct > 0 && <path d={`M ${s.x} ${s.y} A ${r} ${r} 0 ${large} 1 ${a.x} ${a.y}`} fill="none" stroke={T.primary} strokeWidth={10} strokeLinecap="round" />}
-          <text x={cx} y={cy} textAnchor="middle" fill={T.fg} style={{ fontFamily: T.fontDisplay, fontSize: 22 }}>{val?.toFixed(1) ?? '—'}</text>
-          <text x={cx} y={cy + 16} textAnchor="middle" fill={T.fgMuted} style={{ fontFamily: T.fontMono, fontSize: 8.5, textTransform: 'uppercase' }}>{fieldLabel(widget.field ?? '')}</text>
-        </svg>
-      </div>
-    );
+    return <div style={{ height: '100%', padding: 6 }}><Gauge value={data?.fields?.[widget.field]} min={widget.config?.min as number | undefined} max={widget.config?.max as number | undefined} label={fieldLabel(widget.field ?? '')} color={T.primary} track={T.border} ink={T.fg} faint={T.fgMuted} /></div>;
   }
 
   if (widget.type === 'level') {
@@ -865,7 +846,7 @@ function PageWidgetContent({ widget, data, T, contentH = 200, fieldLabel: fl }: 
 
   if (widget.type === 'bar_chart') {
     const pts = (Array.isArray(data) ? data : []).slice(-24).map((p: any) => ({
-      label: new Date(p.ts).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }),
+      label: new Date(p.ts).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false }),
       value: p.value,
     }));
     return pts.length > 0
@@ -987,162 +968,22 @@ function PageWidgetContent({ widget, data, T, contentH = 200, fieldLabel: fl }: 
   return empty(widget.type.replace(/_/g, ' '));
 }
 
-/* ── Google Map with geofences ───────────────────────────────────────── */
-type MapTypeId = 'satellite' | 'roadmap' | 'terrain' | 'hybrid';
-
-function ShareMap({ devices, geofences, mapTypeId: initialType, T }: {
-  devices: any[];
-  geofences: any[];
-  mapTypeId?: MapTypeId;
-  T: Tokens;
-}) {
-  const [mapType, setMapType] = useState<MapTypeId>(initialType ?? 'satellite');
-  const withLoc = devices.filter(d => d?.location?.lat);
-  if (!GMAPS_KEY) return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', fontSize: 12, fontFamily: T.fontMono, color: T.fgMuted }}>Map unavailable</div>;
-  if (withLoc.length === 0) return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', fontSize: 12, fontFamily: T.fontMono, color: T.fgMuted }}>No location data</div>;
-
-  const center = { lat: withLoc[0].location.lat, lng: withLoc[0].location.lng ?? withLoc[0].location.lon ?? 0 };
-
-  const MAP_TYPES: { key: MapTypeId; label: string }[] = [
-    { key: 'satellite', label: 'SAT' }, { key: 'hybrid', label: 'HYB' },
-    { key: 'roadmap', label: 'MAP' }, { key: 'terrain', label: 'TRN' },
-  ];
-
-  return (
-    <div style={{ position: 'relative', width: '100%', height: '100%', minHeight: 200 }}>
-      {/* Map type pill */}
-      <div style={{
-        position: 'absolute', top: 10, right: 10, zIndex: 10,
-        display: 'flex', gap: 2, background: T.bg + 'e8', border: `1px solid ${T.border}`,
-        padding: 3, backdropFilter: 'blur(8px)',
-      }}>
-        {MAP_TYPES.map(({ key, label }) => (
-          <button key={key} onClick={() => setMapType(key)} style={{
-            padding: '4px 9px', border: 'none', cursor: 'pointer', fontSize: 9.5, fontFamily: T.fontMono, letterSpacing: '0.06em',
-            background: mapType === key ? T.primary : 'transparent',
-            color: mapType === key ? '#fff' : T.fgMuted,
-            transition: 'all 0.15s',
-          }}>{label}</button>
-        ))}
-      </div>
-      <APIProvider apiKey={GMAPS_KEY}>
-        <Map mapId={GMAPS_ID} defaultCenter={center} defaultZoom={withLoc.length > 1 ? 8 : 13}
-          mapTypeId={mapType} style={{ width: '100%', height: '100%' }}
-          gestureHandling="cooperative" streetViewControl={false} mapTypeControl={false} fullscreenControl={false}>
-          <GeofenceLayer geofences={geofences} />
-          {withLoc.map((d: any) => (
-            <DeviceMarker key={d._id} device={d} T={T} />
-          ))}
-        </Map>
-      </APIProvider>
-    </div>
-  );
-}
-
-/* ── Geofence overlay drawn imperatively ─────────────────────────────── */
-function GeofenceLayer({ geofences }: { geofences: any[] }) {
-  const map = useMap();
-
-  useEffect(() => {
-    if (!map || !geofences.length) return;
-    const win = window as any;
-    if (!win.google?.maps) return;
-
-    const shapes: any[] = [];
-    for (const gf of geofences) {
-      if (gf.type === 'polygon' && (gf.coordinates?.length ?? 0) >= 3) {
-        shapes.push(new win.google.maps.Polygon({
-          paths: gf.coordinates, strokeColor: gf.color ?? '#FF5B1F', strokeOpacity: 0.9, strokeWeight: 2,
-          fillColor: gf.color ?? '#FF5B1F', fillOpacity: 0.15, map,
-        }));
-      } else if (gf.type === 'circle' && gf.center) {
-        shapes.push(new win.google.maps.Circle({
-          center: gf.center, radius: gf.radius ?? 100,
-          strokeColor: gf.color ?? '#FF5B1F', strokeOpacity: 0.9, strokeWeight: 2,
-          fillColor: gf.color ?? '#FF5B1F', fillOpacity: 0.15, map,
-        }));
-      }
-    }
-    return () => shapes.forEach(s => s.setMap(null));
-  }, [map, geofences]);
-
-  return null;
-}
-
-/* ── Device marker — Orion-themed concentric ring pin ────────────────── */
+/* ── Map with devices and zones ──────────────────────────────────────── */
 const CAT_COLORS: Record<string, string> = {
   tracker: '#FF5B1F', environmental: '#10B981', energy: '#FACC15', water: '#3B82F6',
   industrial: '#F97316', gateway: '#06B6D4', research: '#EC4899', telemetry: '#8B5CF6',
   pump: '#14B8A6', mobile: '#F59E0B', fixed: '#6366F1', custom: '#8B5CF6',
 };
 
-function DeviceMarker({ device, T }: { device: any; T: Tokens }) {
-  const [hovered, setHovered] = useState(false);
-  const loc = device.location;
-  if (!loc?.lat) return null;
-  const color = CAT_COLORS[device.category] ?? T.primary;
-  const isOnline = device.status === 'online';
-
-  return (
-    <AdvancedMarker position={{ lat: loc.lat, lng: loc.lng ?? loc.lon ?? 0 }}>
-      <div
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        style={{ position: 'relative', cursor: 'pointer' }}
-      >
-        {/* Hover tooltip */}
-        {hovered && (
-          <div style={{
-            position: 'absolute', bottom: 'calc(100% + 8px)', left: '50%', transform: 'translateX(-50%)',
-            background: T.surface, border: `1px solid ${T.borderStrong}`,
-            padding: '10px 14px', whiteSpace: 'nowrap', boxShadow: T.shadowHover, minWidth: 150,
-            pointerEvents: 'none',
-          }}>
-            {/* Triangle pointer */}
-            <div style={{
-              position: 'absolute', bottom: -5, left: '50%', transform: 'translateX(-50%)',
-              width: 8, height: 8, background: T.surface, border: `1px solid ${T.borderStrong}`,
-              borderTop: 'none', borderLeft: 'none', rotate: '45deg',
-            }} />
-            <div style={{ fontSize: 12, fontWeight: 600, color: T.fg, marginBottom: 3 }}>{device.name}</div>
-            <div style={{ fontSize: 9.5, fontFamily: T.fontMono, color: T.fgMuted, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.06em' }}>{device.category}</div>
-            <span style={{
-              display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 9.5, fontFamily: T.fontMono,
-              padding: '2px 8px', letterSpacing: '0.06em',
-              background: isOnline ? T.good + '22' : T.border,
-              color: isOnline ? T.good : T.fgMuted,
-            }}>
-              {isOnline && <span style={{ width: 5, height: 5, borderRadius: '50%', background: T.good, animation: 'pulse 2s infinite' }} />}
-              {device.status?.toUpperCase()}
-            </span>
-          </div>
-        )}
-
-        {/* Pulsing ring for online devices */}
-        {isOnline && (
-          <div style={{
-            position: 'absolute', inset: -10,
-            borderRadius: '50%', border: `1.5px solid ${color}`,
-            animation: 'orion-pulse 2.5s ease-out infinite',
-            pointerEvents: 'none',
-          }} />
-        )}
-
-        {/* Orion-branded pin: concentric circles matching logo */}
-        <svg
-          width={28} height={28} viewBox="0 0 28 28" fill="none"
-          style={{ display: 'block', filter: `drop-shadow(0 2px 6px ${color}66)`, transition: 'transform 0.15s', transform: hovered ? 'scale(1.25)' : 'scale(1)' }}
-        >
-          {/* Outer ring */}
-          <circle cx="14" cy="14" r="12" stroke={color} strokeWidth="2" fill={T.surface} fillOpacity="0.92" />
-          {/* Middle ring */}
-          <circle cx="14" cy="14" r="7" stroke={color} strokeWidth="1.5" opacity="0.45" fill="none" />
-          {/* Center dot */}
-          <circle cx="14" cy="14" r="3" fill={color} />
-        </svg>
-      </div>
-    </AdvancedMarker>
-  );
+function ShareMap({ devices, geofences, T }: { devices: any[]; geofences: any[]; T: Tokens }) {
+  const { resolved } = useT();
+  const pins = useMemo(() => devices.flatMap(d => {
+    const position = readLocation(d?.location);
+    return position ? [{ id: String(d._id), position, color: CAT_COLORS[d.category] ?? T.primary, live: d.status === 'online', label: d.name }] : [];
+  }), [devices, T.primary]);
+  const zones = useMemo(() => geofences.map((g, i) => ({ ...g, id: String(g._id ?? i) })), [geofences]);
+  if (!pins.length) return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', fontSize: 13, color: T.fgMuted }}>No location data</div>;
+  return <OrionMap embedded switcher pins={pins} zones={zones} mapStyle={resolved === 'dark' ? 'black' : 'satellite'} style={{ minHeight: 200 }} />;
 }
 
 /* ── CSV download helper ─────────────────────────────────────────────── */
@@ -1180,7 +1021,7 @@ function DeviceChart({ token, fields, colors, from, to, T, fieldLabel, chartType
     queries: fields.map(field => ({
       queryKey: ['share-series', token, field, from, to ?? 'live'],
       queryFn: () => {
-        const effectiveTo = to ?? new Date(Date.now() + 24 * 3600_000).toISOString();
+        const effectiveTo = to ?? new Date().toISOString();
         return publicClient.get(`/public/device/${token}/series`, { params: { field, from, to: effectiveTo, limit: 1000 } }).then(r => r.data);
       },
       enabled: !!field,
@@ -1193,15 +1034,14 @@ function DeviceChart({ token, fields, colors, from, to, T, fieldLabel, chartType
     const raw: any[] = queries[i]?.data?.data ?? [];
     return {
       name: fieldLabel ? fieldLabel(field) : field.replace(/_/g, ' '),
-      data: raw.map((p: any) => ({ ts: new Date(p.ts).getTime(), value: typeof p.value === 'number' ? p.value : 0 })),
+      data: raw.filter((p: any) => typeof p.value === 'number'),
       color: colors[i] ?? T.primary,
     };
   });
 
   const exportCsv = () => {
     const primaryRaw: any[] = queries[0]?.data?.data ?? [];
-    const displayTz = device?.timezone || 'Africa/Nairobi';
-    const rows = primaryRaw.map(p => `"${formatDeviceTs(p.ts, device, displayTz)}","${p.value}"`);
+    const rows = primaryRaw.map(p => `"${new Date(p.ts).toISOString()}","${p.value}"`);
     downloadCsv(`${fields[0]}-${new Date().toISOString().slice(0,10)}.csv`, ['timestamp', fields[0]], rows);
   };
 
@@ -1215,19 +1055,19 @@ function DeviceChart({ token, fields, colors, from, to, T, fieldLabel, chartType
       <div style={{ position: 'absolute', top: 10, right: 10, zIndex: 5 }}>
         <ExportBtn onClick={exportCsv} T={T} />
       </div>
-      <LineChart series={series} height={280} showArea={!multiMode && chartType === 'area'} theme={resolved} />
+      <LineChart series={series} height={280} showArea={!multiMode && chartType === 'area'} theme={resolved} displayTz={device?.timezone} from={Date.parse(from)} to={to ? Date.parse(to) : Date.now()} />
     </div>
   );
 }
 
 /* ── Device share table ──────────────────────────────────────────────── */
-function DeviceTable({ token, field, schemaFields, from, to, T, fieldLabel }: { token: string; field: string; schemaFields: any[]; from: string; to?: string; T: Tokens; fieldLabel?: (k: string) => string }) {
+function DeviceTable({ tz, token, field, schemaFields, from, to, T, fieldLabel }: { tz?: string; token: string; field: string; schemaFields: any[]; from: string; to?: string; T: Tokens; fieldLabel?: (k: string) => string }) {
   const fm = schemaFields.find((f: any) => f.key === field);
   const color = fm?.chartColor ?? T.primary;
   const { data, isLoading } = useQuery({
     queryKey: ['share-table', token, field, from, to ?? 'live'],
     queryFn: () => {
-      const effectiveTo = to ?? new Date(Date.now() + 24 * 3600_000).toISOString();
+      const effectiveTo = to ?? new Date().toISOString();
       return publicClient.get(`/public/device/${token}/series`, { params: { field, from, to: effectiveTo, limit: 500 } }).then(r => r.data);
     },
     enabled: !!field,
@@ -1260,7 +1100,7 @@ function DeviceTable({ token, field, schemaFields, from, to, T, fieldLabel }: { 
           <tbody>
             {rows.map((row: any, i: number) => (
               <tr key={i} style={{ background: i % 2 === 0 ? 'transparent' : T.surfaceHover }}>
-                <td style={{ padding: '8px 16px', color: T.fgMuted, whiteSpace: 'nowrap', borderBottom: `1px solid ${T.border}` }}>{new Date(row.ts).toLocaleString('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'UTC' })}</td>
+                <td style={{ padding: '8px 16px', color: T.fgMuted, whiteSpace: 'nowrap', borderBottom: `1px solid ${T.border}` }}>{new Date(row.ts).toLocaleString('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: tz })}</td>
                 <td style={{ padding: '8px 16px', textAlign: 'right', color, borderBottom: `1px solid ${T.border}`, fontVariantNumeric: 'tabular-nums' }}>{typeof row.value === 'number' ? row.value.toFixed(4) : String(row.value ?? '—')}</td>
               </tr>
             ))}

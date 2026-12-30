@@ -1,181 +1,122 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { telemetryService } from '../services/telemetry.service.js';
 import { deviceService } from '../services/device.service.js';
-import { realtimeService } from '../services/realtime.service.js';
-import { requirePermission } from '../middleware/auth.js';
+import { ingestFromDevice } from '../services/ingest.service.js';
+import { commandService } from '../services/command.service.js';
+import { authenticateDevice, deviceKey, requirePermission } from '../middleware/auth.js';
 import { IngestLog } from '../models/IngestLog.js';
+import { config } from '../config/index.js';
+import { clampInt, isFieldKey, isObjectId, maskKey } from '../lib/input.js';
+
+const LOG_BODY_LIMIT = 15_000;
+
+/** Record what a known device sent, for the "Raw payloads" panel. Keys are masked before storage. */
+async function logIngest(req: FastifyRequest, reply: FastifyReply) {
+  const key = deviceKey(req);
+  const device = (req as any).device ?? (key ? await deviceService.getByApiKey(key) : null);
+  if (!device) return; // unknown senders would only fill the database
+
+  const hide = (text: string) => (key ? text.split(key).join(maskKey(key)) : text);
+  const raw = ((req as any).rawBody as string | undefined) ?? null;
+  const parsed = req.body && typeof req.body === 'object' ? { ...(req.body as Record<string, unknown>) } : null;
+  if (parsed && typeof parsed.api_key === 'string') parsed.api_key = maskKey(parsed.api_key);
+
+  await IngestLog.create({
+    deviceId: device._id,
+    orgId: device.orgId,
+    apiKey: key ? maskKey(key) : null,
+    status: reply.statusCode,
+    contentType: req.headers['content-type'] ?? null,
+    contentLength: Number(req.headers['content-length']) || null,
+    rawBody: raw ? hide(raw.length > LOG_BODY_LIMIT ? `${raw.slice(0, LOG_BODY_LIMIT)}…[truncated ${raw.length - LOG_BODY_LIMIT}B]` : raw) : null,
+    parsedBody: parsed,
+    parseError: reply.statusCode === 400 && !parsed && raw ? 'Body parse failed (malformed JSON)' : null,
+    responseError: null,
+    ip: req.ip,
+    userAgent: req.headers['user-agent'] ?? null,
+  });
+}
 
 export async function telemetryRoutes(app: FastifyInstance) {
-  // Capture every hit on /telemetry/ingest — including malformed JSON, missing API key, oversized payloads —
-  // into IngestLog so the Raw payloads panel can show full HTTP-level device debugging.
   app.addHook('onResponse', async (req, reply) => {
-    const url = req.url.split('?')[0];
-    if (req.method !== 'POST' || !url.endsWith('/telemetry/ingest')) return;
-    try {
-      const rawBody = ((req as any).rawBody as string | undefined) ?? null;
-      const parsedBody = (typeof req.body === 'object' && req.body !== null) ? (req.body as Record<string, unknown>) : null;
-      const apiKey =
-        (req.headers['x-api-key'] as string | undefined) ??
-        ((req.query as any)?.apiKey as string | undefined) ??
-        (parsedBody && typeof parsedBody.api_key === 'string' ? (parsedBody.api_key as string) : null);
-      // Resolve device best-effort (may be null if api key missing/invalid or body unparseable)
-      let deviceId: any = null, orgId: any = null;
-      if (apiKey) {
-        try {
-          const dev = await deviceService.getByApiKey(apiKey);
-          if (dev) { deviceId = (dev as any)._id; orgId = (dev as any).orgId; }
-        } catch { /* ignore lookup errors */ }
-      }
-      const status = reply.statusCode;
-      const parseError = ((req as any).validationError?.message
-        ?? (status === 400 && !parsedBody && rawBody ? 'Body parse failed (malformed JSON)' : null)) as string | null;
-      const responseError = status >= 400 ? (((reply as any)._payloadErr as string) ?? null) : null;
-      const ip = (req.ip ?? (req.headers['x-forwarded-for'] as string) ?? null);
-      const userAgent = (req.headers['user-agent'] as string) ?? null;
-      const contentType = (req.headers['content-type'] as string) ?? null;
-      const contentLength = req.headers['content-length'] ? parseInt(req.headers['content-length'] as string, 10) : null;
-
-      // Truncate huge bodies to bound storage
-      const truncatedBody = rawBody && rawBody.length > 15_000
-        ? `${rawBody.slice(0, 15_000)}…[truncated ${rawBody.length - 15_000}B]`
-        : rawBody;
-
-      await IngestLog.create({
-        deviceId, orgId, apiKey,
-        status, contentType, contentLength,
-        rawBody: truncatedBody,
-        parsedBody,
-        parseError,
-        responseError,
-        ip, userAgent,
-      });
-    } catch (err) {
-      // Logging must never break ingest itself
-      req.log.warn({ err }, 'IngestLog write failed');
-    }
+    if (req.method !== 'POST' || !req.url.split('?')[0].endsWith('/telemetry/ingest')) return;
+    // Logging must never break ingest itself.
+    await logIngest(req, reply).catch(err => req.log.warn({ err }, 'IngestLog write failed'));
   });
 
-  // Authenticated data ingest via HTTP (for testing / HTTP devices)
-  // Auth accepted as: X-API-Key header, ?apiKey query param, or api_key in JSON body
-  app.post('/telemetry/ingest', async (req, reply) => {
-    const body = req.body as Record<string, unknown>;
-    const apiKey =
-      (req.headers['x-api-key'] as string) ??
-      (req.query as any).apiKey ??
-      (typeof body?.api_key === 'string' ? body.api_key : undefined);
+  // Key accepted as: X-API-Key header, ?apiKey= query parameter, or api_key in the JSON body
+  app.post('/telemetry/ingest', {
+    config: { rateLimit: { max: config.rateLimit.ingest, timeWindow: '1 minute', keyGenerator: (req: FastifyRequest) => deviceKey(req) ?? req.ip } },
+  }, async (req, reply) => {
+    const device = await authenticateDevice(req, reply);
+    if (!device) return reply;
+    (req as any).device = device;
 
-    if (!apiKey) return reply.code(401).send({ error: 'API key required' });
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {};
+    const timestamp = await ingestFromDevice(device, body);
+    if (!timestamp) await deviceService.markSeen(String(device._id)); // empty message = heartbeat
 
-    const device = await deviceService.getByApiKey(apiKey);
-    if (!device) return reply.code(401).send({ error: 'Invalid API key' });
-
-    const rawTs = body.timestamp as string | undefined;
-    const hasTzMarker = !!rawTs && (rawTs.endsWith('Z') || /[+\-]\d{2}:\d{2}$/.test(rawTs));
-    // For 'wallclock' devices (default): bare timestamps are device-local wall-clock — append Z so the
-    //   digits become a "fake-UTC" anchor in storage. The display layer reinterprets using device.timezone.
-    // For 'utc' devices: trust only timestamps that already declare a TZ; otherwise fall back to server-now
-    //   (a bare string here means firmware mis-config — refuse to silently mislabel it).
-    const tsFormat = (device as any).timestampFormat ?? 'wallclock';
-    let normTs: string | undefined;
-    if (tsFormat === 'utc') {
-      normTs = hasTzMarker ? rawTs : undefined;
-    } else {
-      normTs = rawTs && !hasTzMarker ? rawTs + 'Z' : rawTs;
+    const ts = timestamp ?? new Date().toISOString();
+    if (device.meta?.channelConfig?.cmdMode === 'response') {
+      const [command] = await commandService.getPending(String(device._id));
+      if (command) return reply.send({ ok: true, ts, command });
     }
-    const timestamp = (normTs && !isNaN(new Date(normTs).getTime()))
-      ? new Date(normTs).toISOString()
-      : new Date().toISOString();
-    const fields: Record<string, number | string | boolean | null> = {};
-
-    // Flatten top-level scalar values; strip auth/meta fields
-    const RESERVED = new Set(['api_key', 'timestamp', 'device_id']);
-    for (const [k, v] of Object.entries(body)) {
-      if (!RESERVED.has(k) && (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean')) {
-        fields[k] = v as number | string | boolean;
-      }
-    }
-
-    const point = { deviceId: String(device._id), timestamp, fields };
-    await telemetryService.ingest(String(device._id), String(device.orgId), point);
-
-    const loc = (telemetryService as any).extractLocation?.(fields);
-    realtimeService.emitTelemetry(String(device.orgId), String(device._id), fields, loc, timestamp);
-
-    if (loc?.lat && loc?.lng) {
-      const { geofenceService } = await import('../services/geofence.service.js');
-      geofenceService.checkTransitions(String(device._id), String(device.orgId), loc).catch(() => {});
-    }
-
-    // If device uses HTTP response-mode command delivery, include oldest pending command
-    const cmdMode = (device as any).meta?.channelConfig?.cmdMode;
-    if (cmdMode === 'response') {
-      const { commandService } = await import('../services/command.service.js');
-      const pending = await commandService.getPending(String(device._id));
-      if (pending.length) {
-        return reply.send({ ok: true, ts: timestamp, command: pending[0] });
-      }
-    }
-
-    return reply.send({ ok: true, ts: timestamp });
+    return reply.send({ ok: true, ts });
   });
 
-  app.get('/telemetry', { preHandler: requirePermission('telemetry:read') }, async (req, reply) => {
+  const read = { preHandler: requirePermission('telemetry:read') };
+
+  app.get('/telemetry', read, async (req, reply) => {
     const q = req.query as any;
     const docs = await telemetryService.query(req.user.orgId, {
-      deviceId: q.deviceId,
-      from: q.from,
-      to: q.to,
-      fields: q.fields ? q.fields.split(',') : undefined,
-      limit: q.limit ? parseInt(q.limit) : 200,
-      offset: q.offset ? parseInt(q.offset) : 0,
+      deviceId: q.deviceId, from: q.from, to: q.to, limit: q.limit, offset: q.offset,
     });
     return reply.send({ data: docs, count: docs.length });
   });
 
-  // Device debug log — full HTTP-level capture of every ingest hit (including malformed JSON and rejected requests)
-  app.get('/telemetry/ingest-log', { preHandler: requirePermission('telemetry:read') }, async (req, reply) => {
+  /** Chart data: several fields at once, grouped to fit, with min/max per group and real-UTC times. */
+  app.get('/telemetry/timeseries', read, async (req, reply) => {
     const q = req.query as any;
-    if (!q.deviceId) return reply.code(400).send({ error: 'deviceId required' });
-    const limit = q.limit ? Math.min(500, parseInt(q.limit)) : 100;
-    const filter: Record<string, unknown> = { deviceId: q.deviceId, orgId: req.user.orgId };
-    if (q.status) filter.status = parseInt(q.status);
-    const docs = await IngestLog.find(filter)
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .lean();
-    // Mask API keys before sending
-    const masked = docs.map((d: any) => ({
-      ...d,
-      apiKey: d.apiKey ? `${String(d.apiKey).slice(0, 8)}…${String(d.apiKey).slice(-4)}` : null,
-    }));
-    return reply.send({ data: masked, count: masked.length });
+    const fields = String(q.fields ?? '').split(',').map(s => s.trim()).filter(isFieldKey);
+    if (!isObjectId(q.deviceId) || !fields.length) return reply.code(400).send({ error: 'deviceId and fields required' });
+    const result = await telemetryService.timeseries(q.deviceId, req.user.orgId, fields, { from: q.from, to: q.to, points: q.points });
+    if (!result) return reply.code(404).send({ error: 'Device not found' });
+    return reply.send(result);
   });
 
-  app.get('/telemetry/latest', { preHandler: requirePermission('telemetry:read') }, async (req, reply) => {
+  app.get('/telemetry/series', read, async (req, reply) => {
+    const { deviceId, field, from, to, limit } = req.query as any;
+    if (!deviceId || !isFieldKey(field)) return reply.code(400).send({ error: 'deviceId and field required' });
+    const data = await telemetryService.getSeries(deviceId, req.user.orgId, field, from, to, limit);
+    return reply.send({ field, deviceId, data });
+  });
+
+  app.get('/telemetry/latest', read, async (req, reply) => {
     const { deviceId } = req.query as any;
     if (!deviceId) return reply.code(400).send({ error: 'deviceId required' });
-    const doc = await telemetryService.getLatest(deviceId, req.user.orgId);
-    return reply.send(doc ?? null);
+    return reply.send(await telemetryService.getLatest(deviceId, req.user.orgId) ?? null);
   });
 
-  app.get('/telemetry/series', { preHandler: requirePermission('telemetry:read') }, async (req, reply) => {
-    const { deviceId, field, from, to, limit } = req.query as any;
-    if (!deviceId || !field) return reply.code(400).send({ error: 'deviceId and field required' });
-    const series = await telemetryService.getSeries(
-      deviceId, req.user.orgId, field,
-      from ?? new Date(Date.now() - 24 * 3600_000).toISOString(),
-      to ?? new Date().toISOString(),
-      limit ? parseInt(limit) : 1000
-    );
-    return reply.send({ field, deviceId, data: series });
-  });
-
-  app.get('/telemetry/location-history', { preHandler: requirePermission('telemetry:read') }, async (req, reply) => {
+  app.get('/telemetry/location-history', read, async (req, reply) => {
     const { deviceId, from, to, limit } = req.query as any;
     if (!deviceId) return reply.code(400).send({ error: 'deviceId required' });
-    const history = await telemetryService.getLocationHistory(
-      deviceId, req.user.orgId, from, to, limit ? parseInt(limit) : 1000
-    );
-    return reply.send({ deviceId, data: history });
+    return reply.send({ deviceId, data: await telemetryService.getLocationHistory(deviceId, req.user.orgId, from, to, limit) });
+  });
+
+  app.get('/telemetry/ingest-log', read, async (req, reply) => {
+    const q = req.query as any;
+    if (!isObjectId(q.deviceId)) return reply.code(400).send({ error: 'deviceId required' });
+    const filter: Record<string, unknown> = { deviceId: q.deviceId, orgId: req.user.orgId };
+    if (q.status) filter.status = clampInt(q.status, 200, 100, 599);
+    const docs = await IngestLog.find(filter).sort({ createdAt: -1 }).limit(clampInt(q.limit, 100, 1, 500)).lean();
+    // Entries written before keys were masked at the source
+    const data = docs.map((d: any) => {
+      const key = d.apiKey as string | null;
+      if (!key || key.includes('…')) return d;
+      const masked = maskKey(key);
+      const parsedBody = d.parsedBody?.api_key ? { ...d.parsedBody, api_key: masked } : d.parsedBody;
+      return { ...d, apiKey: masked, rawBody: d.rawBody?.split(key).join(masked) ?? null, parsedBody };
+    });
+    return reply.send({ data, count: data.length });
   });
 }

@@ -43,12 +43,14 @@ const CommandSchema = new Schema<ICommand>(
     retries: { type: Number, default: 0 },
     maxRetries: { type: Number, default: 3 },
     scheduledFor: Date,
-    ttl: { type: Number, default: 300 },
+    /** Seconds an undelivered command stays valid. A pump must not start because of an order from last week. */
+    ttl: { type: Number, default: 86_400 },
   },
   { timestamps: true }
 );
 
 CommandSchema.index({ deviceId: 1, createdAt: -1 });
 CommandSchema.index({ orgId: 1, status: 1 });
+CommandSchema.index({ status: 1, createdAt: 1 });
 
 export const Command = model<ICommand>('Command', CommandSchema);

@@ -1,6 +1,11 @@
 import { Geofence, type IGeofence } from '../models/Geofence.js';
 import { Alert } from '../models/Alert.js';
+import { Rule } from '../models/Rule.js';
+import { ruleEngineService } from './rule-engine.service.js';
 import { realtimeService } from './realtime.service.js';
+import { pick } from '../lib/input.js';
+
+const EDITABLE = ['name', 'description', 'type', 'center', 'radius', 'coordinates', 'color', 'active', 'alertOnEnter', 'alertOnExit', 'deviceIds'] as const;
 
 interface LatLng { lat: number; lng: number; }
 
@@ -30,8 +35,20 @@ function pointInPolygon(pt: LatLng, polygon: LatLng[]): boolean {
   return inside;
 }
 
-// In-memory fence state: deviceId → Set of geofenceIds currently inside
-const deviceState = new Map<string, Set<string>>();
+interface Zone { type?: string; center?: LatLng; radius?: number; coordinates?: LatLng[] }
+
+export function insideZone(location: LatLng, zone: Zone): boolean {
+  if (zone.type === 'circle' && zone.center && zone.radius) return haversineDistance(location, zone.center) <= zone.radius;
+  if (zone.type === 'polygon' && (zone.coordinates?.length ?? 0) >= 3) return pointInPolygon(location, zone.coordinates!);
+  return false;
+}
+
+/** Which way a move crosses the zone's edge. */
+function crossing(from: LatLng, to: LatLng, zone: Zone): 'enter' | 'exit' | null {
+  const inside = insideZone(to, zone);
+  if (insideZone(from, zone) === inside) return null;
+  return inside ? 'enter' : 'exit';
+}
 
 class GeofenceService {
   async list(orgId: string) {
@@ -39,11 +56,11 @@ class GeofenceService {
   }
 
   async create(orgId: string, data: Partial<IGeofence>) {
-    return Geofence.create({ ...data, orgId });
+    return Geofence.create({ ...pick(data, EDITABLE), orgId });
   }
 
   async update(id: string, orgId: string, data: Partial<IGeofence>) {
-    return Geofence.findOneAndUpdate({ _id: id, orgId }, { $set: data }, { new: true });
+    return Geofence.findOneAndUpdate({ _id: id, orgId }, { $set: pick(data, EDITABLE) }, { new: true, runValidators: true });
   }
 
   async remove(id: string, orgId: string) {
@@ -57,33 +74,33 @@ class GeofenceService {
     return gf.save();
   }
 
-  async checkTransitions(deviceId: string, orgId: string, location: LatLng): Promise<void> {
-    const geofences = await Geofence.find({ orgId, active: true }).lean();
-    if (!geofences.length) return;
-
-    if (!deviceState.has(deviceId)) deviceState.set(deviceId, new Set());
-    const prevInside = deviceState.get(deviceId)!;
+  /** `from` is the position on record before this reading, so nothing is lost when the server restarts. */
+  async checkTransitions(deviceId: string, orgId: string, from: LatLng, location: LatLng, deviceName = 'Device'): Promise<void> {
+    const [geofences, rules] = await Promise.all([
+      Geofence.find({ orgId, active: true }).lean(),
+      Rule.find({ orgId, isEnabled: true, triggerType: 'location', $or: [{ deviceIds: { $size: 0 } }, { deviceIds: deviceId }] }).lean(),
+    ]);
 
     for (const gf of geofences) {
       if (gf.deviceIds.length > 0 && !gf.deviceIds.includes(deviceId)) continue;
-
-      const gfId = String(gf._id);
-      let inside = false;
-
-      if (gf.type === 'circle' && gf.center && gf.radius) {
-        inside = haversineDistance(location, gf.center) <= gf.radius;
-      } else if (gf.type === 'polygon' && (gf.coordinates?.length ?? 0) >= 3) {
-        inside = pointInPolygon(location, gf.coordinates!);
+      const event = crossing(from, location, gf);
+      if ((event === 'enter' && gf.alertOnEnter) || (event === 'exit' && gf.alertOnExit)) {
+        await this.fireAlert(orgId, deviceId, deviceName, gf, event);
       }
+    }
 
-      const wasInside = prevInside.has(gfId);
-
-      if (inside && !wasInside) {
-        prevInside.add(gfId);
-        if (gf.alertOnEnter) await this.fireAlert(orgId, deviceId, gf, 'enter');
-      } else if (!inside && wasInside) {
-        prevInside.delete(gfId);
-        if (gf.alertOnExit) await this.fireAlert(orgId, deviceId, gf, 'exit');
+    for (const rule of rules) {
+      const cond = rule.conditions[0];
+      if (!cond) continue;
+      let zone: Zone;
+      try { zone = typeof cond.value === 'string' ? JSON.parse(cond.value) : cond.value as Zone; } catch { continue; }
+      const event = crossing(from, location, zone);
+      if (!event) continue;
+      const wanted = cond.operator === 'zone_change' || cond.operator === (event === 'enter' ? 'in_zone' : 'out_zone');
+      if (wanted) {
+        await ruleEngineService.fire(rule, orgId, deviceId, { name: deviceName }, { ...location, event }, {
+          field: 'location', value: event === 'enter' ? 'inside the zone' : 'outside the zone',
+        });
       }
     }
   }
@@ -91,6 +108,7 @@ class GeofenceService {
   private async fireAlert(
     orgId: string,
     deviceId: string,
+    deviceName: string,
     gf: { _id: unknown; name: string },
     event: 'enter' | 'exit',
   ): Promise<void> {
@@ -101,7 +119,7 @@ class GeofenceService {
       severity: 'warning',
       status: 'active',
       title: `Geofence ${verb}: ${gf.name}`,
-      message: `Device ${verb} geofence zone "${gf.name}"`,
+      message: `${deviceName} ${verb} the zone "${gf.name}"`,
       context: { geofenceId: String(gf._id), geofenceName: gf.name, event },
     });
     realtimeService.emitAlert(orgId, alert.toObject());

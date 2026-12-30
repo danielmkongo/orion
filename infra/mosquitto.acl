@@ -1,0 +1,8 @@
+# Orion itself sees everything.
+user orion
+topic readwrite #
+
+# A device may only send its own readings and read its own commands (%u is its user name, the serial number).
+pattern write /%u/data
+pattern read /%u/commands
+pattern write /%u/commands/+/ack

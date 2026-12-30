@@ -128,7 +128,7 @@ export function RegisterPage() {
             </div>
             <div>
               <label className="block text-[13px] font-medium text-foreground mb-1.5">Password</label>
-              <input type="password" value={form.password} onChange={update('password')} className="input" placeholder="At least 8 characters" required minLength={8} autoComplete="new-password" />
+              <input type="password" value={form.password} onChange={update('password')} className="input" placeholder="At least 10 characters" required minLength={10} autoComplete="new-password" />
             </div>
 
             <button type="submit" className="btn btn-primary w-full mt-2">

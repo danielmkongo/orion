@@ -1,7 +1,24 @@
 import apiClient from './client';
-import type { User, Organization } from '@orion/shared';
+import type { Organization, User } from '@orion/shared';
+import type { SessionUser } from '@/store/auth.store';
+
+export interface Session { id: string; createdAt: string; lastUsedAt?: string; userAgent?: string; ip?: string; current?: boolean }
+type SignIn = { accessToken: string; refreshToken: string; expiresIn: number; user: SessionUser };
 
 export const authApi = {
+  config: () =>
+    apiClient.get<{ allowSignup: boolean; demo: boolean }>('/auth/config').then(r => r.data),
+
+  demo: () =>
+    apiClient.post<SignIn>('/auth/demo').then(r => r.data),
+
+  sessions: () =>
+    apiClient.get<{ data: Session[] }>('/auth/sessions').then(r => r.data.data),
+
+  endSession: (sid: string) => apiClient.delete(`/auth/sessions/${sid}`),
+
+  endOtherSessions: () => apiClient.delete('/auth/sessions'),
+
   login: (email: string, password: string) =>
     apiClient.post<{ accessToken: string; refreshToken: string; expiresIn: number; user: User }>(
       '/auth/login', { email, password }
@@ -13,7 +30,7 @@ export const authApi = {
     ).then(r => r.data),
 
   me: () =>
-    apiClient.get<User>('/auth/me').then(r => r.data),
+    apiClient.get<SessionUser>('/auth/me').then(r => r.data),
 
   updateMe: (name: string) =>
     apiClient.patch<User>('/auth/me', { name }).then(r => r.data),

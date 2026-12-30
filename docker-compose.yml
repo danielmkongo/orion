@@ -1,89 +1,64 @@
-version: '3.9'
-
+# Whole platform on one machine. Copy apps/api/.env.example to .env beside this file and fill it in.
+# Only the web page (this machine only, put HTTPS in front) and MQTT are reachable from outside.
 services:
   mongodb:
     image: mongo:7
     restart: unless-stopped
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongo_data:/data/db
     environment:
-      MONGO_INITDB_DATABASE: orion
+      MONGO_INITDB_ROOT_USERNAME: orion
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}
+    volumes: [mongo_data:/data/db]
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      test: ['CMD', 'mongosh', '--quiet', '--eval', "db.adminCommand('ping')"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 6
 
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    command: redis-server --appendonly yes
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # Optional: MQTT broker for devices
   mosquitto:
     image: eclipse-mosquitto:2
     restart: unless-stopped
-    ports:
-      - "1883:1883"
-      - "9001:9001"
+    ports: ['1883:1883']
     volumes:
+      - ./infra/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./infra/mosquitto.acl:/mosquitto/config/acl:ro
+      - ./infra/mosquitto.passwd:/mosquitto/config/passwd:ro
       - mosquitto_data:/mosquitto/data
-      - mosquitto_log:/mosquitto/log
-      - ./infra/mosquitto.conf:/mosquitto/config/mosquitto.conf
 
   api:
-    build:
-      context: ./apps/api
-      dockerfile: Dockerfile
+    build: { context: ., dockerfile: apps/api/Dockerfile }
     restart: unless-stopped
-    ports:
-      - "3001:3001"
     environment:
-      NODE_ENV: production
-      PORT: 3001
-      MONGODB_URI: mongodb://mongodb:27017/orion
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-change-me-production-secret}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-me-refresh-production}
-      CORS_ORIGIN: ${FRONTEND_URL:-http://localhost:5173}
+      MONGODB_URI: mongodb://orion:${MONGO_PASSWORD}@mongodb:27017/orion?authSource=admin
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env}
+      FRONTEND_URL: ${FRONTEND_URL:?Set FRONTEND_URL in .env}
       MQTT_BROKER_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: orion
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?Set MQTT_PASSWORD in .env}
+      PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-true}
+      DEMO_ENABLED: ${DEMO_ENABLED:-false}
+      ENABLE_RAW_PROTOCOLS: 'false'
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      NEXTSMS_USERNAME: ${NEXTSMS_USERNAME:-}
+      NEXTSMS_PASSWORD: ${NEXTSMS_PASSWORD:-}
     depends_on:
-      mongodb:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    volumes:
-      - api_uploads:/app/uploads
-      - api_firmware:/app/firmware
+      mongodb: { condition: service_healthy }
+    volumes: [api_uploads:/app/uploads]
+    security_opt: ['no-new-privileges:true']
 
   web:
     build:
-      context: ./apps/web
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/web/Dockerfile
       args:
-        VITE_API_URL: ${VITE_API_URL:-http://localhost:3001/api/v1}
-        VITE_SOCKET_URL: ${VITE_SOCKET_URL:-http://localhost:3001}
+        VITE_GOOGLE_MAPS_API_KEY: ${VITE_GOOGLE_MAPS_API_KEY:-}
     restart: unless-stopped
-    ports:
-      - "80:80"
-    depends_on:
-      - api
+    ports: ['127.0.0.1:8080:8080']
+    depends_on: [api]
+    security_opt: ['no-new-privileges:true']
 
 volumes:
   mongo_data:
-  redis_data:
   mosquitto_data:
-  mosquitto_log:
   api_uploads:
-  api_firmware:

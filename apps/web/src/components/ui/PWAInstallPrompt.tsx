@@ -7,6 +7,8 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 const DISMISS_KEY = 'orion-pwa-dismissed';
+/** Let people look around before asking them for anything. */
+const ASK_AFTER_MS = 60_000;
 
 export function PWAInstallPrompt() {
   const [nativePrompt, setNativePrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -17,29 +19,31 @@ export function PWAInstallPrompt() {
     // Already installed or user dismissed
     const standalone = window.matchMedia('(display-mode: standalone)').matches
       || (navigator as any).standalone === true;
-    if (standalone || sessionStorage.getItem(DISMISS_KEY)) return;
+    if (standalone || window.innerWidth > 820 || localStorage.getItem(DISMISS_KEY)) return;
 
     const ua = navigator.userAgent;
     const isIOS = /iPad|iPhone|iPod/.test(ua) && !(window as any).MSStream;
 
     if (isIOS) {
-      // Show manual iOS instructions after 3 s
-      const t = setTimeout(() => { setShowIOS(true); setVisible(true); }, 3000);
+      // iOS has no install event, so show the steps instead
+      const t = setTimeout(() => { setShowIOS(true); setVisible(true); }, ASK_AFTER_MS);
       return () => clearTimeout(t);
     }
 
     // Android / Chrome — listen for the native install event
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const handler = (e: Event) => {
       e.preventDefault();
       setNativePrompt(e as BeforeInstallPromptEvent);
-      setVisible(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setVisible(true), ASK_AFTER_MS);
     };
     window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    return () => { clearTimeout(timer); window.removeEventListener('beforeinstallprompt', handler); };
   }, []);
 
   const dismiss = () => {
-    sessionStorage.setItem(DISMISS_KEY, '1');
+    localStorage.setItem(DISMISS_KEY, '1');
     setVisible(false);
   };
 

@@ -2,9 +2,11 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Gauge } from '@/components/charts/Gauge';
 import GridLayout, { WidthProvider } from 'react-grid-layout';
 import '@/styles/grid-layout.css';
-import { APIProvider, Map, AdvancedMarker } from '@vis.gl/react-google-maps';
+import { OrionMap } from '@/components/map';
+import { readLocation } from '@/lib/geo';
 import apiClient from '@/api/client';
 import toast from 'react-hot-toast';
 import { copyText } from '@/lib/utils';
@@ -15,12 +17,11 @@ import { ArrowLeft, Plus, Globe, Lock, Pencil, Trash2, GripVertical, X, Check, C
 import { LineChart, BarChart } from '@/components/charts/Charts';
 import { CommandWidget } from '@/components/devices/CommandWidget';
 import type { DeviceCommand } from '@/components/devices/CommandWidget';
+import { useDeviceCommands } from '@/hooks/useDeviceCommands';
 import { telemetryApi } from '@/api/telemetry';
 import { devicesApi } from '@/api/devices';
 
 const ResponsiveGridLayout = WidthProvider(GridLayout);
-const API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-const MAP_ID  = import.meta.env.VITE_GOOGLE_MAP_ID || 'DEMO_MAP_ID';
 
 const prettyKey = (k: string) =>
   k.replace(/([A-Z])/g, ' $1').replace(/[_-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).trim();
@@ -188,13 +189,6 @@ function SeriesRow({ series, index, devices, onUpdate, onRemove }: {
 /* ── Widget preview content ─────────────────────────────────────────── */
 function WidgetContent({ widget }: { widget: Widget }) {
   const { displayTz } = useFmtTs();
-  const { data: widgetDevice } = useQuery({
-    queryKey: ['wpreview-device-tz', widget.deviceId],
-    queryFn: () => apiClient.get(`/devices/${widget.deviceId}`).then(r => r.data),
-    enabled: !!widget.deviceId && ['line_chart', 'multi_line_chart', 'bar_chart'].includes(widget.type),
-  });
-  const storedTz = widgetDevice?.timestampFormat === 'utc' ? undefined : (widgetDevice?.timezone || 'Africa/Nairobi');
-  const widgetClockOffset = widgetDevice?.clockOffsetMin ?? 0;
 
   const { data: latest } = useQuery({
     queryKey: ['wpreview-latest', widget.deviceId],
@@ -205,11 +199,7 @@ function WidgetContent({ widget }: { widget: Widget }) {
 
   const { data: series } = useQuery({
     queryKey: ['wpreview-series', widget.deviceId, widget.field, widget.rangeMs],
-    queryFn: () => telemetryApi.series(
-      widget.deviceId!, widget.field!,
-      new Date(Date.now() - (widget.rangeMs ?? 24 * 3600_000)).toISOString(),
-      new Date().toISOString(), 300
-    ),
+    queryFn: () => telemetryApi.recent(widget.deviceId!, widget.field!, widget.rangeMs ?? 24 * 3600_000),
     enabled: !!widget.deviceId && !!widget.field && ['line_chart', 'bar_chart', 'stat_card'].includes(widget.type),
     refetchInterval: 60_000,
   });
@@ -247,13 +237,11 @@ function WidgetContent({ widget }: { widget: Widget }) {
   const { data: multiData } = useQuery({
     queryKey: ['wmulti', widget.id, widget.rangeMs, multiSeriesCfg.map(s => `${s.deviceId}:${s.field}`).join(',')],
     queryFn: async () => {
-      const from = new Date(Date.now() - (widget.rangeMs ?? 24 * 3600_000)).toISOString();
-      const to = new Date().toISOString();
       const results = await Promise.all(
         multiSeriesCfg.map(async (s: any) => {
           if (!s.deviceId || !s.field) return null;
           try {
-            const res = await telemetryApi.series(s.deviceId, s.field, from, to, 300);
+            const res = await telemetryApi.recent(s.deviceId, s.field, widget.rangeMs ?? 24 * 3600_000);
             return { name: s.label || s.field, color: s.color || '#3b82f6', data: (res.data ?? []).map((p: any) => ({ ts: new Date(p.ts).getTime(), value: p.value })) };
           } catch { return null; }
         })
@@ -269,13 +257,13 @@ function WidgetContent({ widget }: { widget: Widget }) {
   const yField = (widget.config?.yField as string) ?? '';
   const { data: scatterX } = useQuery({
     queryKey: ['wscatter-x', widget.deviceId, xField, widget.rangeMs],
-    queryFn: () => telemetryApi.series(widget.deviceId!, xField, new Date(Date.now() - (widget.rangeMs ?? 24 * 3600_000)).toISOString(), new Date().toISOString(), 300),
+    queryFn: () => telemetryApi.recent(widget.deviceId!, xField, widget.rangeMs ?? 24 * 3600_000),
     enabled: widget.type === 'scatter_chart' && !!widget.deviceId && !!xField,
     refetchInterval: 60_000,
   });
   const { data: scatterY } = useQuery({
     queryKey: ['wscatter-y', widget.deviceId, yField, widget.rangeMs],
-    queryFn: () => telemetryApi.series(widget.deviceId!, yField, new Date(Date.now() - (widget.rangeMs ?? 24 * 3600_000)).toISOString(), new Date().toISOString(), 300),
+    queryFn: () => telemetryApi.recent(widget.deviceId!, yField, widget.rangeMs ?? 24 * 3600_000),
     enabled: widget.type === 'scatter_chart' && !!widget.deviceId && !!yField,
     refetchInterval: 60_000,
   });
@@ -326,22 +314,7 @@ function WidgetContent({ widget }: { widget: Widget }) {
 
   // ── Gauge ──
   if (widget.type === 'gauge') {
-    const pct = val !== undefined ? Math.min(100, Math.max(0, (val / 100) * 100)) : 0;
-    const r = 60; const cx = 80; const cy = 80;
-    const start = Math.PI * 0.75; const end = Math.PI * 2.25;
-    const arc = (a: number) => ({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
-    const s = arc(start); const e = arc(end); const a = arc(start + (end - start) * (pct / 100));
-    const large = pct > 50 ? 1 : 0;
-    return (
-      <div style={{ display:'flex',justifyContent:'center',alignItems:'center',height:'100%' }}>
-        <svg viewBox="0 0 160 130" style={{ width:'100%',maxWidth:160,height:'auto' }}>
-          <path d={`M ${s.x} ${s.y} A ${r} ${r} 0 1 1 ${e.x} ${e.y}`} fill="none" stroke="hsl(var(--border))" strokeWidth={10} strokeLinecap="round" />
-          {pct>0 && <path d={`M ${s.x} ${s.y} A ${r} ${r} 0 ${large} 1 ${a.x} ${a.y}`} fill="none" stroke="hsl(var(--primary))" strokeWidth={10} strokeLinecap="round" />}
-          <text x={cx} y={cy - 4} textAnchor="middle" style={{ fontFamily:'var(--font-display)',fontSize:22,fill:'hsl(var(--fg))' }}>{val?.toFixed(1) ?? '—'}</text>
-          <text x={cx} y={cy + 14} textAnchor="middle" style={{ fontFamily:'var(--font-mono)',fontSize:9,fill:'hsl(var(--muted-fg))',textTransform:'uppercase' }}>{fieldLabel(widget.field ?? '')}</text>
-        </svg>
-      </div>
-    );
+    return <div style={{ height: '100%', padding: 6 }}><Gauge value={val} min={widget.config?.min as number | undefined} max={widget.config?.max as number | undefined} label={fieldLabel(widget.field ?? '')} /></div>;
   }
 
   // ── Level ──
@@ -392,7 +365,7 @@ function WidgetContent({ widget }: { widget: Widget }) {
     const pts = (series?.data ?? []).map((p: any) => ({ ts: new Date(p.ts).getTime(), value: p.value }));
     return (
       <ChartWrapper render={h => pts.length > 0
-        ? <LineChart series={[{ name: fieldLabel(widget.field ?? ''), data: pts, color: 'hsl(var(--primary))' }]} height={h} showArea storedTz={storedTz} displayTz={displayTz} clockOffsetMin={widgetClockOffset} />
+        ? <LineChart series={[{ name: fieldLabel(widget.field ?? ''), data: pts, color: 'hsl(var(--primary))' }]} height={h} showArea displayTz={displayTz} />
         : <div className="dim" style={dim}>No data yet</div>} />
     );
   }
@@ -401,14 +374,14 @@ function WidgetContent({ widget }: { widget: Widget }) {
   if (widget.type === 'multi_line_chart') {
     if (!multiData?.length) return <div className="dim" style={dim}>Add series in settings</div>;
     return (
-      <ChartWrapper render={h => <LineChart series={multiData as any} height={h} showArea={false} storedTz={storedTz} displayTz={displayTz} clockOffsetMin={widgetClockOffset} />} />
+      <ChartWrapper render={h => <LineChart series={multiData as any} height={h} showArea={false} displayTz={displayTz} />} />
     );
   }
 
   // ── Bar Chart ──
   if (widget.type === 'bar_chart') {
     const pts = (series?.data ?? []).slice(-24).map((p: any) => ({
-      label: new Date(p.ts).toLocaleTimeString('en', { hour:'2-digit', minute:'2-digit', hour12: false, timeZone: 'UTC' }),
+      label: new Date(p.ts).toLocaleTimeString('en', { hour:'2-digit', minute:'2-digit', hour12: false, timeZone: displayTz }),
       value: p.value,
     }));
     return (
@@ -457,20 +430,9 @@ function WidgetContent({ widget }: { widget: Widget }) {
 
   // ── Map ──
   if (widget.type === 'map') {
-    const loc = mapDeviceData?.location;
-    if (!API_KEY) return <div className="dim" style={{ ...dim,textAlign:'center',padding:16 }}>Add VITE_GOOGLE_MAPS_API_KEY to enable maps</div>;
-    if (!loc?.lat) return <div className="dim" style={dim}>No location data</div>;
-    return (
-      <APIProvider apiKey={API_KEY}>
-        <Map mapId={MAP_ID} defaultCenter={{ lat:loc.lat, lng:loc.lng??loc.lon??0 }} defaultZoom={12}
-          mapTypeId="satellite" style={{ width:'100%',height:'100%' }}
-          gestureHandling="cooperative" streetViewControl={false} mapTypeControl={false} zoomControl={false}>
-          <AdvancedMarker position={{ lat:loc.lat, lng:loc.lng??loc.lon??0 }}>
-            <div style={{ width:14,height:14,borderRadius:'50%',background:'hsl(var(--primary))',border:'2.5px solid white',boxShadow:'0 0 0 3px rgba(255,91,31,0.4)' }} />
-          </AdvancedMarker>
-        </Map>
-      </APIProvider>
-    );
+    const at = readLocation(mapDeviceData?.location);
+    if (!at) return <div className="dim" style={dim}>No location data</div>;
+    return <OrionMap embedded center={at} zoom={12} pins={[{ id: 'device', position: at, live: mapDeviceData.status === 'online', label: mapDeviceData.name }]} />;
   }
 
   // ── Status Grid ──
@@ -493,22 +455,8 @@ function WidgetContent({ widget }: { widget: Widget }) {
 
   // ── Control Panel ──
   if (widget.type === 'control_panel') {
-    const commands: DeviceCommand[] = deviceMeta?.meta?.commands ?? [];
-    const sendCmd = async (name: string, formattedPayload: string) => {
-      try {
-        let parsed: Record<string, unknown> = {};
-        try { parsed = JSON.parse(formattedPayload); } catch {}
-        await apiClient.post('/commands', { deviceId: widget.deviceId, name, payload: parsed });
-        toast.success(`Sent: ${name}`);
-      } catch { toast.error('Failed to send'); }
-    };
     if (!widget.deviceId) return <div className="dim" style={{ ...dim,textAlign:'center',padding:16 }}>Select a device to show controls</div>;
-    if (commands.length === 0) return <div className="dim" style={{ ...dim,textAlign:'center',padding:16 }}>No commands defined</div>;
-    return (
-      <div style={{ overflowY:'auto',height:'100%' }}>
-        {commands.map(cmd => <CommandWidget key={cmd.name} cmd={cmd} payloadFormat={deviceMeta?.payloadFormat} onSend={sendCmd} compact />)}
-      </div>
-    );
+    return <ControlPanel deviceId={widget.deviceId} device={deviceMeta} />;
   }
 
   // ── Text ──
@@ -541,6 +489,17 @@ function WidgetContent({ widget }: { widget: Widget }) {
   }
 
   return <div className="dim" style={dim}>{widget.type}</div>;
+}
+
+function ControlPanel({ deviceId, device }: { deviceId: string; device: any }) {
+  const { sent, send } = useDeviceCommands(deviceId, device?.status === 'online');
+  const commands: DeviceCommand[] = device?.meta?.commands ?? [];
+  if (!commands.length) return <div className="dim" style={{ fontSize: 12, textAlign: 'center', padding: 16 }}>No commands defined</div>;
+  return (
+    <div style={{ overflowY: 'auto', height: '100%' }}>
+      {commands.map(cmd => <CommandWidget key={cmd.name} cmd={cmd} sent={sent} onSend={send} compact />)}
+    </div>
+  );
 }
 
 /* ── Orion-themed custom select (portal-based, never clipped) ───────── */
@@ -728,9 +687,9 @@ function WidgetDrawer({ open, editing, devices, onSave, onClose }: {
     <div style={{
       position: 'fixed', top: 0, right: 0, bottom: 0, width: 440,
       background: 'hsl(var(--surface))', borderLeft: '1px solid hsl(var(--border))',
-      boxShadow: '-12px 0 48px rgba(0,0,0,0.3)',
+      boxShadow: open ? '-12px 0 48px rgba(0,0,0,0.3)' : 'none', visibility: open ? 'visible' : 'hidden',
       transform: open ? 'translateX(0)' : 'translateX(100%)',
-      transition: 'transform 0.25s cubic-bezier(0.4,0,0.2,1)',
+      transition: 'transform 0.25s cubic-bezier(0.4,0,0.2,1), visibility 0.25s',
       zIndex: 100, display: 'flex', flexDirection: 'column',
     }}>
       {/* Header */}
@@ -1118,7 +1077,9 @@ export function PageBuilderPage() {
       const pos = layout.find((l: any) => l.i === w.id);
       return pos ? { ...w, position: { x: pos.x, y: pos.y, w: pos.w, h: pos.h } } : w;
     });
-    debouncedPatch(updated);
+    // The grid also reports its layout when it first appears; only a real move is worth saving.
+    const moved = updated.some((w, i) => (['x', 'y', 'w', 'h'] as const).some(k => w.position[k] !== widgets[i].position[k]));
+    if (moved) debouncedPatch(updated);
   };
 
   const addOrUpdateWidget = async (w: Widget) => {
@@ -1168,7 +1129,7 @@ export function PageBuilderPage() {
   }));
 
   return (
-    <div className="page" style={{ paddingBottom: 80, paddingRight: drawer.open ? 452 : 0, transition: 'padding-right 0.25s cubic-bezier(0.4,0,0.2,1)' }}>
+    <div className="page" style={{ paddingBottom: 80, ...(drawer.open ? { paddingRight: 452 } : {}), transition: 'padding-right 0.25s cubic-bezier(0.4,0,0.2,1)' }}>
       {/* ── Header ── */}
       <div style={{ display:'flex',alignItems:'center',gap:12,marginBottom:20,flexWrap:'wrap' }}>
         <Link to="/pages" className="btn btn-ghost btn-sm" style={{ gap:6 }}>

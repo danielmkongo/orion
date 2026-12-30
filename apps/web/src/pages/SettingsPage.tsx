@@ -2,13 +2,22 @@ import { useState, useEffect } from 'react';
 import { useAuthStore } from '@/store/auth.store';
 import { useUIStore } from '@/store/ui.store';
 import { authApi, orgApi } from '@/api/auth';
-import apiClient from '@/api/client';
+import apiClient, { errorMessage } from '@/api/client';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
+import { saveBlob, timeAgo } from '@/lib/utils';
 import type { Organization } from '@orion/shared';
 import { Check, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Select } from '@/components/ui/Select';
 
-const API_BASE = import.meta.env.VITE_API_URL ?? '';
+/** Fetched rather than opened in a tab, because the server needs the sign-in token. */
+async function exportFile(kind: 'devices' | 'telemetry') {
+  try {
+    const res = await apiClient.get(`/export/${kind}-csv`, { params: { tz: useUIStore.getState().timezone || Intl.DateTimeFormat().resolvedOptions().timeZone }, responseType: 'blob', timeout: 600_000 });
+    saveBlob(res.data, `orion-${kind}-${new Date().toISOString().slice(0, 10)}.csv`);
+  } catch (err) { toast.error(errorMessage(err, 'The export failed')); }
+}
 
 function Toggle({ enabled, onChange }: { enabled: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -38,8 +47,42 @@ const SECTIONS = [
   { id: 'notifications', label: 'Notifications'    },
   { id: 'security',      label: 'Security'         },
   { id: 'organization',  label: 'Organization'     },
-  { id: 'data',          label: 'Data & Retention' },
+  { id: 'data',          label: 'Data' },
 ];
+
+/** Browsers signed in to this account. */
+function Sessions() {
+  const queryClient = useQueryClient();
+  const { data = [], isPending } = useQuery({ queryKey: ['sessions'], queryFn: authApi.sessions });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['sessions'] });
+  const end = async (work: Promise<unknown>) => {
+    try { await work; refresh(); } catch (err) { toast.error(errorMessage(err)); }
+  };
+  return (
+    <div style={{ marginTop: 32, maxWidth: 620 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <div className="eyebrow">Where you are signed in</div>
+        {data.length > 1 && <button className="btn btn-sm" onClick={() => end(authApi.endOtherSessions())}>Sign out everywhere else</button>}
+      </div>
+      {isPending && <div className="skeleton" style={{ height: 56 }} />}
+      {data.map(s => (
+        <div key={s.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '12px 0', borderTop: '1px solid hsl(var(--border))' }}>
+          <div style={{ minWidth: 0 }}>
+            <p style={{ fontSize: 13.5, margin: 0 }}>{browserName(s.userAgent)}{s.current && <span className="good"> (this browser)</span>}</p>
+            <p className="dim" style={{ fontSize: 12, margin: '2px 0 0' }}>{s.ip ?? 'Unknown address'}{s.lastUsedAt && `, active ${timeAgo(s.lastUsedAt)}`}</p>
+          </div>
+          {!s.current && <button className="btn btn-sm" onClick={() => end(authApi.endSession(s.id))}>Sign out</button>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function browserName(ua = ''): string {
+  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Unknown browser';
+  const system = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return system ? `${browser} on ${system}` : browser;
+}
 
 export function SettingsPage() {
   const { user, setUser } = useAuthStore();
@@ -74,6 +117,7 @@ export function SettingsPage() {
 
   const [activeSection, setActiveSection] = useState('appearance');
   const [deleteConfirmName, setDeleteConfirmName] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
   const [deleteLoading, setDeleteLoading] = useState(false);
 
   // ── Profile ──
@@ -99,18 +143,11 @@ export function SettingsPage() {
   const [orgError, setOrgError] = useState('');
   const [orgLoading, setOrgLoading] = useState(false);
 
-  // ── Retention ──
-  const RETENTION_DEFAULTS = { telemetry: '90 days', audit: '1 year', location: '30 days' };
-  const [retention, setRetention] = useState(RETENTION_DEFAULTS);
-  const [retentionSaved, setRetentionSaved] = useState(false);
-
   useEffect(() => {
     if (activeSection === 'organization' && !org) {
       orgApi.get().then(o => {
         setOrg(o);
         setOrgName(o.name);
-        const ret = (o as any).settings?.retention;
-        if (ret) setRetention({ ...RETENTION_DEFAULTS, ...ret });
       }).catch(() => {});
     }
   }, [activeSection]);
@@ -121,7 +158,7 @@ export function SettingsPage() {
     setProfileError('');
     try {
       const updated = await authApi.updateMe(profileName.trim());
-      setUser(updated);
+      setUser({ ...user, ...updated });
       setProfileSaved(true);
       setTimeout(() => setProfileSaved(false), 3000);
     } catch (e: any) {
@@ -134,7 +171,7 @@ export function SettingsPage() {
   async function savePassword() {
     if (!pwCurrent || !pwNew || !pwConfirm) { setPwError('All fields required'); return; }
     if (pwNew !== pwConfirm) { setPwError('New passwords do not match'); return; }
-    if (pwNew.length < 8) { setPwError('Password must be at least 8 characters'); return; }
+    if (pwNew.length < 10) { setPwError('Password must be at least 10 characters'); return; }
     setPwLoading(true);
     setPwError('');
     try {
@@ -165,14 +202,6 @@ export function SettingsPage() {
     }
   }
 
-  async function saveRetention() {
-    try {
-      await orgApi.update({ settings: { retention } });
-      setRetentionSaved(true);
-      setTimeout(() => setRetentionSaved(false), 3000);
-    } catch {}
-  }
-
   const canEditOrg = user?.role === 'admin' || user?.role === 'super_admin';
 
   return (
@@ -183,7 +212,7 @@ export function SettingsPage() {
             <span className="eyebrow">Admin · Workspace preferences</span>
           </div>
           <h1><em>Settings</em>.</h1>
-          <p className="lede">Manage your workspace appearance, notifications, security, and data preferences.</p>
+          <p className="lede">Appearance, notifications, security and your data.</p>
         </div>
         <div className="meta hide-sm" style={{ gridColumn: 3 }}>
           <div>Signed in as</div>
@@ -225,7 +254,7 @@ export function SettingsPage() {
               <div className="ssh" style={{ fontSize: 20 }}>Appearance</div>
 
               <div className="eyebrow" style={{ marginBottom: 12 }}>Theme</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 200px)', gap: 12, marginBottom: 28 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 200px))', gap: 12, marginBottom: 28 }}>
                 {([
                   { value: 'light', label: 'Light', bg: '#F6F5F1' },
                   { value: 'dark',  label: 'Dark',  bg: '#050505' },
@@ -283,7 +312,7 @@ export function SettingsPage() {
               ))}
 
               <div className="eyebrow" style={{ marginTop: 28, marginBottom: 12 }}>Time &amp; Date</div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 0', borderBottom: '1px solid hsl(var(--border) / 0.5)' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between', padding: '12px 0', borderBottom: '1px solid hsl(var(--border) / 0.5)' }}>
                 <div>
                   <p style={{ fontSize: 13 }}>Timezone</p>
                   <p className="dim" style={{ fontSize: 12, marginTop: 2 }}>
@@ -307,15 +336,13 @@ export function SettingsPage() {
             <div className="section" style={{ paddingTop: 0, borderTop: 'none' }}>
               <div className="ssh" style={{ fontSize: 20 }}>Notifications</div>
               <p className="dim" style={{ fontSize: 13, marginBottom: 20 }}>
-                Choose which events trigger in-app notifications. These preferences are saved locally.
+                Choose what pops up while Orion is open. Alerts are always listed on the Alerts page.
               </p>
-              <div className="eyebrow" style={{ marginBottom: 12 }}>Alert channels</div>
+              <div className="eyebrow" style={{ marginBottom: 12 }}>Show a message for</div>
               {([
-                { key: 'critical' as const, label: 'Critical alerts',   desc: 'System-level critical notifications'  },
-                { key: 'offline'  as const, label: 'Device offline',    desc: 'Notify when devices go offline'       },
-                { key: 'rules'    as const, label: 'Rule triggers',     desc: 'Notify when automation rules fire'    },
-                { key: 'ota'      as const, label: 'OTA updates',       desc: 'Notify on firmware update status'     },
-                { key: 'commands' as const, label: 'Command failures',  desc: 'Notify on failed command execution'   },
+                { key: 'critical' as const, label: 'Critical alerts',   desc: 'Critical and error alerts'},
+                { key: 'offline'  as const, label: 'Device offline',    desc: 'A device stopped reporting'},
+                { key: 'rules'    as const, label: 'Other alerts', desc: 'Warnings and information from your rules'},
               ]).map(({ key, label, desc }) => (
                 <div key={key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 0', borderBottom: '1px solid hsl(var(--border) / 0.5)' }}>
                   <div>
@@ -346,7 +373,7 @@ export function SettingsPage() {
                   onChange={e => setProfileName(e.target.value)}
                   style={{ marginBottom: 12 }}
                 />
-                {profileError && <p style={{ color: 'hsl(var(--destructive))', fontSize: 12, marginBottom: 8 }}>{profileError}</p>}
+                {profileError && <p style={{ color: 'hsl(var(--bad))', fontSize: 12, marginBottom: 8 }}>{profileError}</p>}
                 <div style={{ display: 'flex', alignItems: 'center' }}>
                   <button className="btn btn-primary" onClick={saveProfile} disabled={profileLoading || !profileName.trim()}>
                     {profileLoading ? 'Saving…' : 'Update name'}
@@ -379,7 +406,7 @@ export function SettingsPage() {
                     </div>
                   </div>
                 ))}
-                {pwError && <p style={{ color: 'hsl(var(--destructive))', fontSize: 12, marginBottom: 8 }}>{pwError}</p>}
+                {pwError && <p style={{ color: 'hsl(var(--bad))', fontSize: 12, marginBottom: 8 }}>{pwError}</p>}
                 <div style={{ display: 'flex', alignItems: 'center' }}>
                   <button className="btn btn-primary" onClick={savePassword} disabled={pwLoading}>
                     {pwLoading ? 'Updating…' : 'Change password'}
@@ -388,19 +415,7 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              {/* Coming soon */}
-              <div style={{ marginTop: 32 }}>
-                <div className="eyebrow" style={{ marginBottom: 12 }}>Advanced security</div>
-                {['Two-Factor Authentication', 'Active Sessions'].map(label => (
-                  <div key={label} className="panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', marginBottom: 8 }}>
-                    <div>
-                      <p style={{ fontSize: 13, fontWeight: 500 }}>{label}</p>
-                      <p className="dim" style={{ fontSize: 12, marginTop: 2 }}>Coming soon</p>
-                    </div>
-                    <span className="tag" style={{ fontSize: 10 }}>Soon</span>
-                  </div>
-                ))}
-              </div>
+              <Sessions />
             </div>
           )}
 
@@ -437,13 +452,13 @@ export function SettingsPage() {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span className="tag tag-accent" style={{ textTransform: 'capitalize' }}>{org?.plan ?? 'free'}</span>
                     <span className="dim" style={{ fontSize: 12 }}>
-                      {org?.plan === 'enterprise' ? 'Unlimited · Custom retention · Dedicated support'
-                        : org?.plan === 'pro' ? 'Unlimited devices · 90-day retention · Priority support'
-                        : 'Up to 5 devices · 30-day retention'}
+                      {org?.plan === 'enterprise' ? 'Unlimited · Dedicated support'
+                        : org?.plan === 'pro' ? 'Unlimited devices · Priority support'
+                        : 'Up to 5 devices'}
                     </span>
                   </div>
                 </div>
-                {orgError && <p style={{ color: 'hsl(var(--destructive))', fontSize: 12, marginBottom: 8 }}>{orgError}</p>}
+                {orgError && <p style={{ color: 'hsl(var(--bad))', fontSize: 12, marginBottom: 8 }}>{orgError}</p>}
                 {canEditOrg && (
                   <div style={{ display: 'flex', alignItems: 'center' }}>
                     <button className="btn btn-primary" onClick={saveOrg} disabled={orgLoading || !orgName.trim()}>
@@ -459,43 +474,8 @@ export function SettingsPage() {
           {/* ── Data & Retention ── */}
           {activeSection === 'data' && (
             <div className="section" style={{ paddingTop: 0, borderTop: 'none' }}>
-              <div className="ssh" style={{ fontSize: 20 }}>Data & Retention</div>
-              <p className="dim" style={{ fontSize: 13, marginBottom: 20 }}>
-                Configure how long data is kept before automatic purging. Changes take effect at the next scheduled cleanup.
-              </p>
-
-              {!canEditOrg && (
-                <div style={{ padding: '10px 14px', background: 'hsl(var(--surface-raised))', border: '1px solid hsl(var(--border))', fontSize: 12, color: 'hsl(var(--muted-fg))', marginBottom: 20 }}>
-                  You need admin access to modify retention settings.
-                </div>
-              )}
-
-              <div className="eyebrow" style={{ marginBottom: 12 }}>Retention periods</div>
-              {([
-                { key: 'telemetry' as const, label: 'Telemetry data',  options: ['7 days', '30 days', '90 days', '180 days', '1 year', 'Forever'] },
-                { key: 'audit'     as const, label: 'Audit logs',      options: ['30 days', '90 days', '1 year', '2 years', 'Forever']            },
-                { key: 'location'  as const, label: 'Location history', options: ['7 days', '30 days', '90 days', '1 year']                        },
-              ]).map(({ key, label, options }) => (
-                <div key={key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 0', borderBottom: '1px solid hsl(var(--border) / 0.5)' }}>
-                  <p style={{ fontSize: 13 }}>{label}</p>
-                  <select
-                    className="select"
-                    value={retention[key]}
-                    onChange={e => setRetention(r => ({ ...r, [key]: e.target.value }))}
-                    disabled={!canEditOrg}
-                    style={{ width: 'auto', height: 32, fontSize: 12, minWidth: 110 }}
-                  >
-                    {options.map(o => <option key={o} value={o}>{o}</option>)}
-                  </select>
-                </div>
-              ))}
-
-              {canEditOrg && (
-                <div style={{ display: 'flex', alignItems: 'center', marginTop: 20 }}>
-                  <button className="btn btn-primary" onClick={saveRetention}>Save retention settings</button>
-                  <SaveBanner saved={retentionSaved} />
-                </div>
-              )}
+              <div className="ssh" style={{ fontSize: 20 }}>Data</div>
+              <p className="dim" style={{ fontSize: 13, marginBottom: 20 }}>Readings are kept until you delete them.</p>
 
               <div style={{ marginTop: 32 }}>
                 <div className="eyebrow" style={{ marginBottom: 12 }}>Export & Delete</div>
@@ -504,44 +484,47 @@ export function SettingsPage() {
                     <p style={{ fontSize: 13, fontWeight: 500 }}>Export devices</p>
                     <p className="dim" style={{ fontSize: 12, marginTop: 2 }}>Download all devices as CSV</p>
                   </div>
-                  <button className="btn" style={{ fontSize: 12 }} onClick={() => window.open(`${API_BASE}/api/v1/export/devices-csv`)}>
+                  <button className="btn" style={{ fontSize: 12 }} onClick={() => exportFile('devices')}>
                     Download CSV
                   </button>
                 </div>
                 <div className="panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', marginBottom: 8 }}>
                   <div>
                     <p style={{ fontSize: 13, fontWeight: 500 }}>Export telemetry</p>
-                    <p className="dim" style={{ fontSize: 12, marginTop: 2 }}>Download all telemetry data as CSV</p>
+                    <p className="dim" style={{ fontSize: 12, marginTop: 2 }}>Every reading of every device as CSV. For charts, Excel and PDF, open Reports.</p>
                   </div>
-                  <button className="btn" style={{ fontSize: 12 }} onClick={() => window.open(`${API_BASE}/api/v1/export/telemetry-csv`)}>
+                  <button className="btn" style={{ fontSize: 12 }} onClick={() => exportFile('telemetry')}>
                     Download CSV
                   </button>
                 </div>
                 <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '14px 16px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <div>
-                      <p style={{ fontSize: 13, fontWeight: 500, color: 'hsl(var(--destructive))' }}>Delete organization</p>
+                      <p style={{ fontSize: 13, fontWeight: 500, color: 'hsl(var(--bad))' }}>Delete organization</p>
                       <p className="dim" style={{ fontSize: 12, marginTop: 2 }}>Permanently removes all devices, telemetry, and users — cannot be undone</p>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                     <input
                       className="input"
-                      style={{ flex: 1 }}
+                      style={{ flex: '1 1 180px' }}
                       placeholder={`Type "${org?.name ?? 'org name'}" to confirm`}
                       value={deleteConfirmName}
                       onChange={e => setDeleteConfirmName(e.target.value)}
                     />
+                    <input className="input" style={{ flex: '1 1 180px' }} type="password" autoComplete="current-password" placeholder="Your password" value={deletePassword} onChange={e => setDeletePassword(e.target.value)} />
                     <button
-                      className="btn"
-                      style={{ background: 'hsl(var(--destructive))', color: '#fff', fontSize: 12, whiteSpace: 'nowrap' }}
-                      disabled={deleteConfirmName !== org?.name || deleteLoading}
+                      className="btn btn-danger"
+                      style={{ fontSize: 12, whiteSpace: 'nowrap' }}
+                      disabled={deleteConfirmName !== org?.name || !deletePassword || deleteLoading}
                       onClick={async () => {
                         setDeleteLoading(true);
                         try {
-                          await apiClient.delete('/org');
+                          await apiClient.delete('/org', { data: { password: deletePassword } });
+                          useAuthStore.getState().logout();
                           navigate('/login');
-                        } catch {
+                        } catch (err) {
+                          toast.error(errorMessage(err, 'The organization was not deleted'));
                           setDeleteLoading(false);
                         }
                       }}

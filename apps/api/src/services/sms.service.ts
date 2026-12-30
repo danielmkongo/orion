@@ -1,5 +1,5 @@
-const NEXTSMS_USERNAME = process.env.NEXTSMS_USERNAME ?? 'Vortan';
-const NEXTSMS_PASSWORD = process.env.NEXTSMS_PASSWORD ?? '!Baguvix0';
+const NEXTSMS_USERNAME = process.env.NEXTSMS_USERNAME ?? '';
+const NEXTSMS_PASSWORD = process.env.NEXTSMS_PASSWORD ?? '';
 const NEXTSMS_SENDER_ID = process.env.NEXTSMS_SENDER_ID ?? '';
 
 function interpolate(template: string, vars: Record<string, string>): string {
@@ -9,8 +9,7 @@ function interpolate(template: string, vars: Record<string, string>): string {
 export class SmsService {
   async send(to: string, message: string, vars: Record<string, string> = {}): Promise<void> {
     if (!NEXTSMS_USERNAME || !NEXTSMS_PASSWORD) {
-      console.warn('[sms] No NextSMS credentials configured');
-      return;
+      throw new Error('not set up on this server');
     }
 
     const text = interpolate(message, vars);
@@ -23,6 +22,7 @@ export class SmsService {
       method: 'POST',
       headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!res.ok) {

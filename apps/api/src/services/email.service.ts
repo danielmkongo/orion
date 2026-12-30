@@ -1,9 +1,9 @@
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const SMTP_HOST = process.env.SMTP_HOST;
-const SMTP_PORT = parseInt(process.env.SMTP_PORT ?? '587');
+const SMTP_PORT = parseInt(process.env.SMTP_PORT || '587');
 const SMTP_USER = process.env.SMTP_USER ?? '';
 const SMTP_PASS = process.env.SMTP_PASS ?? '';
-const SMTP_FROM = process.env.SMTP_FROM ?? 'noreply@orion.app';
+const SMTP_FROM = process.env.SMTP_FROM || 'noreply@orion.app';
 
 function interpolate(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{(\w+(?:\.\w+)*)\}\}/g, (_, key) => vars[key] ?? '');
@@ -59,7 +59,7 @@ export class EmailService {
       await sendViaSMTP(resolved);
       return;
     }
-    console.warn('[email] No email provider configured (set RESEND_API_KEY or SMTP_HOST)');
+    throw new Error('not set up on this server');
   }
 }
 

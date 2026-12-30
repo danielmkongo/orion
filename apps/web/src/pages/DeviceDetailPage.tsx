@@ -1,5 +1,5 @@
 import { useParams, Link } from 'react-router-dom';
-import { useQuery, useQueries, useQueryClient, useMutation } from '@tanstack/react-query';
+import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { useState, useEffect, useRef, useMemo, type ReactNode } from 'react';
 import { devicesApi } from '@/api/devices';
 import { telemetryApi } from '@/api/telemetry';
@@ -9,12 +9,18 @@ import { useFmtTs } from '@/lib/use-fmt-ts';
 import { Select } from '@/components/ui/Select';
 import { useUIStore } from '@/store/ui.store';
 import { useSocket } from '@/hooks/useSocket';
-import { LineChart, BarChart } from '@/components/charts/Charts';
+import { RangePicker, TelemetryExplorer } from '@/components/charts/TelemetryExplorer';
+import { formatValue, preset, resolveRange, type TimeRange } from '@/components/charts/time';
+import { OrionMap } from '@/components/map';
+import { useDeviceFields } from '@/lib/fields';
+import { readLocation } from '@/lib/geo';
 import { ArrowLeft, Eye, EyeOff, Copy, RefreshCw, Terminal, Plus, Trash2, Check, ChevronDown, ChevronRight, Pencil, X, Share2, BarChart2, TableProperties, Globe, ExternalLink, LinkIcon, Cpu, FileCode, Save } from 'lucide-react';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import toast from 'react-hot-toast';
 import { CommandWidget } from '@/components/devices/CommandWidget';
 import type { DeviceCommand } from '@/components/devices/CommandWidget';
+import { useDeviceCommands } from '@/hooks/useDeviceCommands';
+import { readPayload } from '@/lib/commands';
 import { CodeGenWizard } from '@/components/devices/CodeGenWizard';
 import { LocationPicker } from '@/components/devices/LocationPicker';
 
@@ -39,84 +45,19 @@ function expiryLabel(expiresAt?: string | null): { text: string; expired: boolea
   return { text: `Expires in ${days}d`, expired: false, warn: false };
 }
 
-const API_BASE       = (import.meta as any).env?.VITE_API_URL ?? 'https://orion.vortan.io/api/v1';
-const MQTT_BROKER    = (import.meta as any).env?.VITE_MQTT_BROKER ?? '45.79.206.183';
+const API_BASE       = (import.meta as any).env?.VITE_API_URL ?? `${window.location.origin}/api/v1`;
+const MQTT_BROKER    = (import.meta as any).env?.VITE_MQTT_BROKER ?? window.location.hostname;
 const MQTT_PORT      = (import.meta as any).env?.VITE_MQTT_PORT   ?? '1883';
 const TCP_PORT       = (import.meta as any).env?.VITE_TCP_PORT    ?? '8883';
 const UDP_PORT       = (import.meta as any).env?.VITE_UDP_PORT    ?? '8884';
 const COAP_PORT      = (import.meta as any).env?.VITE_COAP_PORT   ?? '5683';
 const API_HOST       = API_BASE.replace(/^https?:\/\//, '').replace(/\/.*/, '').replace(/:.*/, '');
 
-/* ── Google Maps satellite view ─────────────────────────────────────── */
-const GMAPS_KEY = (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY ?? '';
-const GMAPS_ID  = (import.meta as any).env?.VITE_GOOGLE_MAP_ID ?? 'DEMO_MAP_ID';
-
-function SatelliteMap({ lat, lng }: { lat: number; lng: number }) {
-  const mapRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!mapRef.current || !GMAPS_KEY) return;
-    // Dynamically load Google Maps if not already present
-    const win = window as any;
-    const initMap = () => {
-      if (!mapRef.current) return;
-      const map = new win.google.maps.Map(mapRef.current, {
-        center: { lat, lng },
-        zoom: 13,
-        mapTypeId: 'satellite',
-        mapId: GMAPS_ID,
-        streetViewControl: false,
-        mapTypeControl: false,
-        gestureHandling: 'cooperative',
-      });
-      new win.google.maps.marker.AdvancedMarkerElement({
-        map,
-        position: { lat, lng },
-        content: (() => {
-          const el = document.createElement('div');
-          el.style.cssText = 'width:18px;height:18px;border-radius:50%;background:hsl(var(--primary));border:2px solid white;box-shadow:0 0 0 3px rgba(255,91,31,0.35)';
-          return el;
-        })(),
-      });
-    };
-
-    if (win.google?.maps) {
-      initMap();
-    } else {
-      const existing = document.querySelector('script[data-gmaps]');
-      if (!existing) {
-        const script = document.createElement('script');
-        script.dataset.gmaps = '1';
-        script.src = `https://maps.googleapis.com/maps/api/js?key=${GMAPS_KEY}&libraries=marker&callback=__gmapsReady`;
-        win.__gmapsReady = initMap;
-        document.head.appendChild(script);
-      } else {
-        existing.addEventListener('load', initMap);
-      }
-    }
-  }, [lat, lng]);
-
-  if (!GMAPS_KEY) {
-    return (
-      <div className="panel" style={{ padding: 32, textAlign: 'center' }}>
-        <p className="dim" style={{ fontSize: 13 }}>
-          Add <code className="mono acc">VITE_GOOGLE_MAPS_API_KEY</code> to your <code className="mono">.env</code> to enable maps.
-        </p>
-      </div>
-    );
-  }
-
-  return <div ref={mapRef} style={{ width: '100%', height: 320, border: '1px solid hsl(var(--border))' }} />;
-}
-
 export function DeviceDetailPage() {
-  const { timezone } = useUIStore();
   const { id } = useParams<{ id: string }>();
   const [liveFields, setLiveFields] = useState<Record<string, any>>({});
   const [chartFields, setChartFields] = useState<string[]>([]);
-  const [chartRange, setChartRange] = useState('7d');
-  const [customFrom, setCustomFrom] = useState('');
-  const [customTo, setCustomTo]     = useState('');
+  const [range, setRange] = useState<TimeRange>(preset('24h'));
   const [apiKeyVisible, setApiKeyVisible] = useState(false);
   const [currentKey, setCurrentKey] = useState('');
   const [cmdName, setCmdName] = useState('');
@@ -145,6 +86,7 @@ export function DeviceDetailPage() {
   const [editCmds, setEditCmds] = useState(false);
   const [showCodeGen, setShowCodeGen] = useState(false);
   const [showEditSchema, setShowEditSchema] = useState(false);
+  const [placedAt, setPlacedAt] = useState({ lat: '', lng: '' }); // position when the editor opened
   const [schemaEdits, setSchemaEdits] = useState<any[]>([]);
   const [showDeleteData, setShowDeleteData] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
@@ -216,27 +158,13 @@ export function DeviceDetailPage() {
     enabled: !!openCodeId,
   });
 
-  const hoursMap: Record<string, number> = { '1h': 1, '6h': 6, '24h': 24, '7d': 168, '30d': 720 };
-
-  // Ref keeps range state fresh inside queryFns regardless of closure age
-  const rangeRef = useRef({ chartRange, customFrom, customTo });
-  useEffect(() => { rangeRef.current = { chartRange, customFrom, customTo }; }, [chartRange, customFrom, customTo]);
-
   const getRangeBounds = () => {
-    const { chartRange: cr, customFrom: cf, customTo: ct } = rangeRef.current;
-    const now = Date.now();
-    const f = cr === 'custom' && cf
-      ? new Date(cf).toISOString()
-      : new Date(now - (hoursMap[cr] ?? 24) * 3600_000).toISOString();
-    const t = cr === 'custom' && ct
-      ? new Date(ct).toISOString()
-      : new Date(now + 24 * 3600_000).toISOString();
-    return { from: f, to: t };
+    const { from, to } = resolveRange(range);
+    return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
   };
 
-
   const { data: tableData, isFetching: tableLoading } = useQuery({
-    queryKey: ['telemetry-table', id, chartRange, tableLimit, customFrom, customTo],
+    queryKey: ['telemetry-table', id, range, tableLimit],
     queryFn: () => { const { from: f, to: t } = getRangeBounds(); return telemetryApi.query({ deviceId: id!, from: f, to: t, limit: tableLimit }); },
     enabled: !!id && (telemView === 'table' || showRawPayloads),
     refetchInterval: 10_000,
@@ -251,7 +179,7 @@ export function DeviceDetailPage() {
   });
 
   // Reset table pagination when range changes
-  useEffect(() => { setTableLimit(30); }, [chartRange, customFrom, customTo]); // eslint-disable-line
+  useEffect(() => { setTableLimit(30); }, [range]);
 
   useEffect(() => {
     if (!showSharePanel) return;
@@ -278,7 +206,6 @@ export function DeviceDetailPage() {
         setLiveFields(event.data?.fields ?? {});
         queryClient.invalidateQueries({ queryKey: ['telemetry', 'latest', id] });
         queryClient.invalidateQueries({ queryKey: ['device', id] });
-        queryClient.invalidateQueries({ queryKey: ['series', id] });
         queryClient.invalidateQueries({ queryKey: ['telemetry-table', id] });
       }
     });
@@ -292,17 +219,9 @@ export function DeviceDetailPage() {
   const schemaNumerics = schemaFields
     .filter((f: any) => !f.type || f.type === 'number')
     .filter((f: any) => f.key && !telemetryNumerics.some(([k]) => k === f.key))
-    .map((f: any) => [f.key, 0] as [string, number]);
-  const numericFields = [...telemetryNumerics, ...schemaNumerics];
-
-  const fieldQueries = useQueries({
-    queries: chartFields.map(k => ({
-      queryKey: ['series', id, k, chartRange, customFrom, customTo],
-      queryFn: () => { const { from: f, to: t } = getRangeBounds(); return telemetryApi.series(id!, k, f, t, 1000); },
-      enabled: !!id,
-      refetchInterval: 10_000,
-    })),
-  });
+    .map((f: any) => [f.key, null] as [string, null]);
+  const numericFields: Array<[string, number | null]> = [...telemetryNumerics, ...schemaNumerics];
+  const fieldInfo = useDeviceFields(d, fields);
 
   useEffect(() => {
     if (chartFields.length === 0 && numericFields.length > 0) {
@@ -328,25 +247,7 @@ export function DeviceDetailPage() {
   };
 
   const primaryField = chartFields[0] ?? '';
-  const multiMode = chartFields.length > 1;
   const chartFieldMeta = schemaFields.find((f: any) => f.key === primaryField);
-  const chartColor = chartFieldMeta?.chartColor ?? 'hsl(var(--primary))';
-  const chartFieldLabel = fieldLabel(primaryField);
-
-  const seriesPoints = (fieldQueries[0]?.data?.data ?? []).map((p: any) => ({
-    ts: typeof p.ts === 'string' ? new Date(p.ts).getTime() : p.ts,
-    value: typeof p.value === 'number' ? p.value : 0,
-  }));
-
-  const chartSeries = chartFields.map((k, i) => {
-    const meta = schemaFields.find((f: any) => f.key === k);
-    const color = meta?.chartColor ?? COLORS[i % COLORS.length];
-    const pts = (fieldQueries[i]?.data?.data ?? []).map((p: any) => ({
-      ts: typeof p.ts === 'string' ? new Date(p.ts).getTime() : p.ts,
-      value: typeof p.value === 'number' ? p.value : 0,
-    }));
-    return { name: fieldLabel(k), data: pts, color, unit: (meta?.unit ?? '').trim() };
-  });
 
   function toggleField(k: string) {
     setChartFields(prev => prev.includes(k) ? (prev.length > 1 ? prev.filter(f => f !== k) : prev) : [...prev, k]);
@@ -357,16 +258,7 @@ export function DeviceDetailPage() {
 
   const schemaCommands: DeviceCommand[] = d?.meta?.commands ?? [];
 
-  const sendControl = async (name: string, formattedPayload: string) => {
-    if (!id) return;
-    try {
-      let parsed = {};
-      try { parsed = JSON.parse(formattedPayload); } catch {}
-      await apiClient.post('/commands', { deviceId: id, name, payload: parsed });
-      toast.success(`Sent: ${name}`);
-      queryClient.invalidateQueries({ queryKey: ['commands', id] });
-    } catch { toast.error('Failed to send command'); }
-  };
+  const { sent, send } = useDeviceCommands(id, d?.status === 'online');
 
   const toggleSection = (key: string) =>
     setSelectedSections(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]);
@@ -439,16 +331,11 @@ export function DeviceDetailPage() {
 
   const sendCommand = async () => {
     if (!cmdName.trim()) return;
+    let body: Record<string, unknown>;
+    try { body = readPayload(cmdPayload); } catch (err: any) { toast.error(err.message); return; }
     setSending(true);
-    try {
-      let p = {};
-      try { p = JSON.parse(cmdPayload); } catch {}
-      await apiClient.post('/commands', { deviceId: id, name: cmdName, payload: p });
-      toast.success('Command sent');
-      setCmdName(''); setCmdPayload('{}');
-      queryClient.invalidateQueries({ queryKey: ['commands', id] });
-    } catch { toast.error('Failed to send command'); }
-    finally { setSending(false); }
+    if (await send(cmdName.trim(), body)) { setCmdName(''); setCmdPayload('{}'); }
+    setSending(false);
   };
 
   // Real-time payload preview (respects device payloadFormat)
@@ -581,8 +468,8 @@ export function DeviceDetailPage() {
             {d.description || `${d.category} · Firmware ${d.firmwareVersion ?? '—'} · ${d.lastSeenAt ? `Last seen ${timeAgo(d.lastSeenAt)}` : 'Never connected'}`}
           </p>
         </div>
-        <div style={{ gridColumn: 3, display: 'flex', alignItems: 'flex-end', gap: 8, paddingBottom: 20 }}>
-          <button className="btn btn-sm" style={{ gap: 6 }} onClick={() => { setSchemaEdits(schemaFields.map((f: any) => ({ ...f, _originalKey: f.key }))); setLatDraft(d.location?.lat?.toString() ?? ''); setLngDraft((d.location?.lng ?? d.location?.lon)?.toString() ?? ''); setDescDraft(d.description ?? ''); setTagsDraft((d.tags ?? []).join(', ')); setFirmwareDraft(d.firmwareVersion ?? ''); setTzDraft((d as any).timezone ?? 'Africa/Nairobi'); setTsFormatDraft(((d as any).timestampFormat ?? 'wallclock') as 'wallclock' | 'utc'); setClockOffsetDraft((d as any).clockOffsetMin ?? 0); setShowEditSchema(true); }}>
+        <div style={{ gridColumn: 3, display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 8 }}>
+          <button className="btn btn-sm" style={{ gap: 6 }} onClick={() => { setSchemaEdits(schemaFields.map((f: any) => ({ ...f, _originalKey: f.key }))); const placed = { lat: d.location?.lat?.toString() ?? '', lng: (d.location?.lng ?? d.location?.lon)?.toString() ?? '' }; setPlacedAt(placed); setLatDraft(placed.lat); setLngDraft(placed.lng); setDescDraft(d.description ?? ''); setTagsDraft((d.tags ?? []).join(', ')); setFirmwareDraft(d.firmwareVersion ?? ''); setTzDraft((d as any).timezone ?? 'Africa/Nairobi'); setTsFormatDraft(((d as any).timestampFormat ?? 'wallclock') as 'wallclock' | 'utc'); setClockOffsetDraft((d as any).clockOffsetMin ?? 0); setShowEditSchema(true); }}>
             <Pencil size={13} /> Edit device
           </button>
           <button className="btn btn-sm" style={{ gap: 6 }} onClick={() => setShowCodeGen(true)}>
@@ -729,9 +616,8 @@ export function DeviceDetailPage() {
                   key={k}
                   onClick={() => toggleField(k)}
                   style={{
-                    padding: `18px 20px 18px ${i % 4 === 0 ? 0 : 20}px`,
-                    borderBottom: '1px solid hsl(var(--border))',
-                    borderRight: (i + 1) % 4 !== 0 ? '1px solid hsl(var(--border))' : 'none',
+                    padding: '18px 20px',
+                    border: 'solid hsl(var(--border))', borderWidth: '0 1px 1px 0',
                     textAlign: 'left',
                     background: selected ? 'hsl(var(--surface-raised))' : 'transparent',
                     cursor: 'pointer',
@@ -742,7 +628,7 @@ export function DeviceDetailPage() {
                 >
                   <div className="eyebrow" style={{ fontSize: 9.5, color: selected ? fColor : undefined }}>{fieldLabel(k)}</div>
                   <div style={{ fontFamily: 'var(--font-display)', fontSize: 32, lineHeight: 1, letterSpacing: '-0.02em', marginTop: 4, color: fColor }} className="num">
-                    {v.toFixed(2)}
+                    {formatValue(v)}
                   </div>
                 </button>
               );
@@ -754,49 +640,30 @@ export function DeviceDetailPage() {
       <div className="detail-grid" style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 32, marginBottom: 0 }}>
         {/* Chart */}
         {ss('chart', <div style={{ minWidth: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12, gap: 12, flexWrap: 'wrap', position: 'sticky', top: 58, zIndex: 10, background: 'hsl(var(--bg))', paddingTop: 4, paddingBottom: 12 }}>
-            <div>
-              <div className="eyebrow">Live telemetry</div>
-              <div style={{ fontFamily: 'var(--font-display)', fontSize: 28, lineHeight: 1, marginTop: 4, textTransform: 'capitalize' }}>
-                {telemView === 'chart' ? chartRange.toUpperCase() : 'All fields'}
-              </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, gap: 12, flexWrap: 'wrap' }}>
+            <h2 className="serif" style={{ fontSize: 28 }}>Telemetry</h2>
+            <div className="seg">
+              <button className={telemView === 'chart' ? 'on' : ''} onClick={() => setTelemView('chart')}>
+                <BarChart2 size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />Chart
+              </button>
+              <button className={telemView === 'table' ? 'on' : ''} onClick={() => setTelemView('table')}>
+                <TableProperties size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />Every reading
+              </button>
             </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <div className="seg">
-                <button className={telemView === 'chart' ? 'on' : ''} onClick={() => setTelemView('chart')} title="Chart view">
-                  <BarChart2 size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />Chart
-                </button>
-                <button className={telemView === 'table' ? 'on' : ''} onClick={() => setTelemView('table')} title="Table view">
-                  <TableProperties size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />Table
-                </button>
-              </div>
-              {telemView === 'chart' && !multiMode && (
-                <div className="seg">
-                  {(['line', 'area', 'bar'] as const).map(t => (
-                    <button key={t} className={(chartFieldMeta?.chartType ?? 'line') === t ? 'on' : ''}
-                      onClick={() => saveChartType(primaryField, t)} style={{ textTransform: 'capitalize' }}>{t}</button>
-                  ))}
-                </div>
-              )}
-              <div className="seg">
-                {['1h', '6h', '24h', '7d', '30d'].map(r => (
-                  <button key={r} className={chartRange === r ? 'on' : ''} onClick={() => setChartRange(r)}>{r.toUpperCase()}</button>
-                ))}
-                <button className={chartRange === 'custom' ? 'on' : ''} onClick={() => setChartRange('custom')}>Custom</button>
-              </div>
-            </div>
-            {chartRange === 'custom' && (
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
-                <input type="date" className="input" style={{ fontSize: 12, padding: '4px 8px', flex: '1 1 130px' }}
-                  value={customFrom} onChange={e => setCustomFrom(e.target.value)} />
-                <span className="mono faint" style={{ fontSize: 11 }}>→</span>
-                <input type="date" className="input" style={{ fontSize: 12, padding: '4px 8px', flex: '1 1 130px' }}
-                  value={customTo} onChange={e => setCustomTo(e.target.value)} />
-              </div>
-            )}
           </div>
-          <div className="panel" style={{ padding: telemView === 'table' ? 0 : '16px 12px 8px', overflow: 'hidden' }}>
-            {telemView === 'table' ? (() => {
+          {telemView === 'chart' ? (
+            <TelemetryExplorer
+              deviceId={id} deviceName={d.name} fields={fieldInfo} selected={chartFields} range={range} onRangeChange={setRange}
+              showArea={chartFieldMeta?.chartType === 'area'}
+              extra={chartFields.length === 1 && chartFieldMeta && (
+                <button className={`btn btn-sm ${chartFieldMeta.chartType === 'area' ? 'btn-on' : ''}`} aria-pressed={chartFieldMeta.chartType === 'area'}
+                  onClick={() => saveChartType(primaryField, chartFieldMeta.chartType === 'area' ? 'line' : 'area')}>Fill</button>
+              )}
+            />
+          ) : <>
+            <div style={{ marginBottom: 12 }}><RangePicker value={range} onChange={setRange} tz={displayTz} /></div>
+          <div className="panel" style={{ padding: 0, overflow: 'hidden' }}>
+            {(() => {
               const rows: any[] = tableData?.data ?? [];
               const allFields = schemaFields.length > 0
                 ? schemaFields.map((f: any) => f.key)
@@ -873,85 +740,9 @@ export function DeviceDetailPage() {
                   </table>
                 </div>
               );
-            })() : (
-              multiMode ? (
-                chartSeries.every(s => s.data.length === 0) ? (
-                  <div style={{ height: 280, display: 'flex', alignItems: 'center', justifyContent: 'center' }} className="dim">
-                    No data in this range
-                  </div>
-                ) : (
-                  <LineChart series={chartSeries} height={280} showArea={false}
-                    storedTz={(d as any)?.timestampFormat === 'utc' ? undefined : ((d as any)?.timezone || 'Africa/Nairobi')}
-                    displayTz={displayTz}
-                    clockOffsetMin={(d as any)?.clockOffsetMin ?? 0} />
-                )
-              ) : seriesPoints.length === 0 ? (
-                <div style={{ height: 280, display: 'flex', alignItems: 'center', justifyContent: 'center' }} className="dim">
-                  No data for <strong style={{ marginLeft: 4, fontFamily: 'var(--font-mono)' }}>{chartFieldLabel}</strong>
-                </div>
-              ) : (() => {
-                const ct = chartFieldMeta?.chartType ?? 'line';
-                const latestVal = seriesPoints[seriesPoints.length - 1]?.value ?? 0;
-                const minV = chartFieldMeta?.min ?? 0;
-                const maxV = chartFieldMeta?.max ?? 100;
-                if (ct === 'bar') {
-                  const barData = seriesPoints.slice(-40).map(p => ({
-                    label: new Date(p.ts).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }),
-                    value: p.value,
-                  }));
-                  return <BarChart data={barData} color={chartColor} height={280} />;
-                }
-                if (ct === 'gauge') {
-                  const pct = Math.min(100, Math.max(0, ((latestVal - minV) / (maxV - minV)) * 100));
-                  const r = 80; const cx = 110; const cy = 110;
-                  const start = Math.PI * 0.75; const end = Math.PI * 2.25;
-                  const arc = (angle: number) => ({ x: cx + r * Math.cos(angle), y: cy + r * Math.sin(angle) });
-                  const s = arc(start); const e = arc(end);
-                  const a = arc(start + (end - start) * (pct / 100));
-                  const large = pct > 50 ? 1 : 0;
-                  return (
-                    <div style={{ height: 280, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                      <svg viewBox="0 0 220 180" style={{ width: 220, height: 180 }}>
-                        <path d={`M ${s.x} ${s.y} A ${r} ${r} 0 1 1 ${e.x} ${e.y}`} fill="none" stroke="hsl(var(--border))" strokeWidth={14} strokeLinecap="round" />
-                        {pct > 0 && <path d={`M ${s.x} ${s.y} A ${r} ${r} 0 ${large} 1 ${a.x} ${a.y}`} fill="none" stroke={chartColor} strokeWidth={14} strokeLinecap="round" />}
-                        <text x={cx} y={cy - 6} textAnchor="middle" style={{ fontFamily: 'var(--font-display)', fontSize: 28, fill: 'hsl(var(--fg))' }}>{latestVal.toFixed(1)}</text>
-                        <text x={cx} y={cy + 18} textAnchor="middle" style={{ fontFamily: 'var(--font-mono)', fontSize: 10, fill: 'hsl(var(--muted-fg))', textTransform: 'uppercase' }}>{chartFieldMeta?.unit ?? chartFieldLabel}</text>
-                        <text x={cx - r - 4} y={cy + 32} textAnchor="middle" style={{ fontFamily: 'var(--font-mono)', fontSize: 9, fill: 'hsl(var(--muted-fg))' }}>{minV}</text>
-                        <text x={cx + r + 4} y={cy + 32} textAnchor="middle" style={{ fontFamily: 'var(--font-mono)', fontSize: 9, fill: 'hsl(var(--muted-fg))' }}>{maxV}</text>
-                      </svg>
-                    </div>
-                  );
-                }
-                if (ct === 'level') {
-                  const pct = Math.min(100, Math.max(0, ((latestVal - minV) / (maxV - minV)) * 100));
-                  return (
-                    <div style={{ height: 280, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 32 }}>
-                      <svg viewBox="0 0 60 200" style={{ width: 60, height: 200 }}>
-                        <rect x={10} y={10} width={40} height={180} rx={4} fill="hsl(var(--border))" />
-                        <rect x={10} y={10 + 180 * (1 - pct / 100)} width={40} height={180 * (pct / 100)} rx={4} fill={chartColor} />
-                        <rect x={10} y={10} width={40} height={180} rx={4} fill="none" stroke="hsl(var(--border))" strokeWidth={1.5} />
-                      </svg>
-                      <div style={{ textAlign: 'center' }}>
-                        <div style={{ fontFamily: 'var(--font-display)', fontSize: 52, lineHeight: 1, color: chartColor }}>{latestVal.toFixed(1)}</div>
-                        <div className="mono faint" style={{ fontSize: 12, marginTop: 4 }}>{chartFieldMeta?.unit ?? chartFieldLabel}</div>
-                        <div className="mono faint" style={{ fontSize: 10, marginTop: 8 }}>{pct.toFixed(0)}% of range</div>
-                      </div>
-                    </div>
-                  );
-                }
-                const tzProps = {
-                  storedTz: (d as any)?.timestampFormat === 'utc' ? undefined : ((d as any)?.timezone || 'Africa/Nairobi'),
-                  displayTz,
-                  clockOffsetMin: (d as any)?.clockOffsetMin ?? 0,
-                };
-                const chartUnit = (chartFieldMeta?.unit ?? '').trim();
-                if (ct === 'scatter') {
-                  return <LineChart series={[{ name: chartFieldLabel, data: seriesPoints, color: chartColor, unit: chartUnit }]} height={280} showArea={false} {...tzProps} />;
-                }
-                return <LineChart series={[{ name: chartFieldLabel, data: seriesPoints, color: chartColor, unit: chartUnit }]} height={280} showArea={ct === 'area'} {...tzProps} />;
-              })()
-            )}
+            })()}
           </div>
+          </>}
         </div>)}
 
         {/* Device info */}
@@ -974,7 +765,8 @@ export function DeviceDetailPage() {
             ))}
           </div>
 
-          {/* API key */}
+          {/* API key: the server sends it only to people who may change the device */}
+          {currentKey && <>
           <div className="eyebrow" style={{ marginTop: 24, marginBottom: 8 }}>API key</div>
           <div className="panel" style={{ padding: 10 }}>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -999,6 +791,7 @@ export function DeviceDetailPage() {
               <RefreshCw size={10} /> Regenerate
             </button>
           </div>
+          </>}
         </div>)}
       </div>
 
@@ -1007,7 +800,7 @@ export function DeviceDetailPage() {
         <div>
           <div className="ssh">Location</div>
           <p className="dim" style={{ fontSize: 13, marginTop: 8, maxWidth: '28ch' }}>
-            Live position on satellite imagery.
+            The last position this device reported.
           </p>
           {d.location?.lat && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 16, fontSize: 13 }}>
@@ -1026,8 +819,9 @@ export function DeviceDetailPage() {
           )}
         </div>
         <div>
-          {d.location?.lat ? (
-            <SatelliteMap lat={d.location.lat} lng={d.location.lng ?? d.location.lon ?? 0} />
+          {readLocation(d.location) ? (
+            <OrionMap embedded switcher center={readLocation(d.location)!} zoom={13} style={{ height: 340, border: '1px solid hsl(var(--border))' }}
+              pins={[{ id: 'device', position: readLocation(d.location)!, live: d.status === 'online', label: d.name }]} />
           ) : (
             <div className="panel" style={{ padding: 48, textAlign: 'center' }}>
               <p className="dim" style={{ fontSize: 13 }}>No location data for this device.</p>
@@ -1067,8 +861,8 @@ export function DeviceDetailPage() {
                 <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <CommandWidget
                     cmd={cmd}
-                    payloadFormat={d.payloadFormat}
-                    onSend={sendControl}
+                    sent={sent}
+                    onSend={send}
                     compact
                   />
                   {editCmds && (
@@ -2222,13 +2016,10 @@ export function DeviceDetailPage() {
                             </td>
                             <td style={{ padding: '4px 6px', width: 110 }}>
                               <select className="select" style={{ fontSize: 11, height: 28 }}
-                                value={f.chartType ?? 'line'}
+                                value={f.chartType === 'area' ? 'area' : 'line'}
                                 onChange={e => setSchemaEdits(prev => prev.map((x, j) => j === i ? { ...x, chartType: e.target.value } : x))}>
                                 <option value="line">Line</option>
                                 <option value="area">Area</option>
-                                <option value="bar">Bar</option>
-                                <option value="gauge">Gauge</option>
-                                <option value="level">Level</option>
                               </select>
                             </td>
                             <td style={{ padding: '4px 10px', width: 44 }}>
@@ -2260,7 +2051,7 @@ export function DeviceDetailPage() {
                 <div style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                   <div>
                     <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.1em', color: 'hsl(0 70% 55%)', textTransform: 'uppercase', marginBottom: 2 }}>Danger zone</div>
-                    <div style={{ fontSize: 12, color: 'hsl(var(--fg-muted))' }}>Permanently erase all telemetry history for this device.</div>
+                    <div style={{ fontSize: 12, color: 'hsl(var(--muted-fg))' }}>Permanently erase all telemetry history for this device.</div>
                   </div>
                   <button
                     className="btn btn-sm"
@@ -2277,12 +2068,12 @@ export function DeviceDetailPage() {
                   const isReady = nameMatches && deleteCountdown === 0 && !deletingData;
                   return (
                     <div style={{ borderTop: '1px solid hsl(0 60% 40% / 0.35)', padding: '16px 16px 20px' }}>
-                      <div style={{ fontSize: 12, color: 'hsl(var(--fg-muted))', lineHeight: 1.6, marginBottom: 14 }}>
+                      <div style={{ fontSize: 12, color: 'hsl(var(--muted-fg))', lineHeight: 1.6, marginBottom: 14 }}>
                         This will permanently delete <strong style={{ color: 'hsl(var(--fg))' }}>every telemetry record</strong> ever sent by this device.
                         The device itself, its API key, and its schema will not be affected — only the historical data.<br />
                         <span style={{ color: 'hsl(0 70% 60%)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>This action cannot be undone.</span>
                       </div>
-                      <label style={{ display: 'block', fontSize: 11, fontFamily: 'var(--font-mono)', color: 'hsl(var(--fg-muted))', marginBottom: 6 }}>
+                      <label style={{ display: 'block', fontSize: 11, fontFamily: 'var(--font-mono)', color: 'hsl(var(--muted-fg))', marginBottom: 6 }}>
                         Type <strong style={{ color: 'hsl(var(--fg))' }}>{deviceName}</strong> to confirm
                       </label>
                       <input
@@ -2363,8 +2154,9 @@ export function DeviceDetailPage() {
                   patch.meta = { ...d.meta, dataSchema: { fields: cleanedFields } };
                   const lat = parseFloat(latDraft);
                   const lng = parseFloat(lngDraft);
+                  // Only a position the reader changed: a moving device has reported newer ones since this opened.
                   if (!isNaN(lat) && !isNaN(lng)) {
-                    patch.location = { lat, lng };
+                    if (latDraft !== placedAt.lat || lngDraft !== placedAt.lng) patch.location = { lat, lng };
                   } else if (latDraft.trim() === '' && lngDraft.trim() === '' && d.location?.lat) {
                     patch.location = null;
                   }
@@ -2373,10 +2165,13 @@ export function DeviceDetailPage() {
                     f._originalKey && f.key?.trim() && f._originalKey !== f.key.trim()
                   );
                   if (renames.length > 0) {
-                    await Promise.all(renames.map(f =>
-                      apiClient.post(`/devices/${id}/rename-field`, { oldKey: f._originalKey, newKey: f.key.trim() })
-                        .catch(() => {})
-                    ));
+                    try {
+                      await Promise.all(renames.map(f => apiClient.post(`/devices/${id}/rename-field`, { oldKey: f._originalKey, newKey: f.key.trim() })));
+                    } catch {
+                      // Saving the new name now would make the older readings disappear from the charts.
+                      toast.error('The field could not be renamed in the older readings, so nothing was saved. Try again.');
+                      return;
+                    }
                   }
                   if (Object.keys(patch).length > 0) await patchDevice.mutateAsync(patch);
                   setShowEditSchema(false);

@@ -1,71 +1,86 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from '@/store/auth.store';
 import { PWAInstallPrompt } from '@/components/ui/PWAInstallPrompt';
-import { AppLayout } from '@/components/layout/AppLayout';
+import { AppLayout, PageLoading } from '@/components/layout/AppLayout';
 import { LoginPage } from '@/pages/LoginPage';
-import { RegisterPage } from '@/pages/RegisterPage';
-import { DashboardPage } from '@/pages/DashboardPage';
-import { DevicesPage } from '@/pages/DevicesPage';
-import { DeviceDetailPage } from '@/pages/DeviceDetailPage';
-import { MapPage } from '@/pages/MapPage';
-import { TelemetryPage } from '@/pages/TelemetryPage';
-import { AlertsPage } from '@/pages/AlertsPage';
-import { ControlPage } from '@/pages/ControlPage';
-import { RulesPage } from '@/pages/RulesPage';
-import { OtaPage } from '@/pages/OtaPage';
-import { UsersPage } from '@/pages/UsersPage';
-import { SettingsPage } from '@/pages/SettingsPage';
-import { ReportsPage } from '@/pages/ReportsPage';
-import { AnalyticsPage } from '@/pages/AnalyticsPage';
-import { ShareViewPage } from '@/pages/ShareViewPage';
-import { PagesPage } from '@/pages/PagesPage';
-import { PageBuilderPage } from '@/pages/PageBuilderPage';
-import { PagePreviewPage } from '@/pages/PagePreviewPage';
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated } = useAuthStore();
-  if (!isAuthenticated) return <Navigate to="/login" replace />;
+/** Each page is its own download, so signing in does not wait for the map or the page builder. */
+const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) =>
+  lazy(() => load().then(m => ({ default: m[name] })));
+
+const RegisterPage = page(() => import('@/pages/RegisterPage'), 'RegisterPage');
+const DashboardPage = page(() => import('@/pages/DashboardPage'), 'DashboardPage');
+const DevicesPage = page(() => import('@/pages/DevicesPage'), 'DevicesPage');
+const DeviceDetailPage = page(() => import('@/pages/DeviceDetailPage'), 'DeviceDetailPage');
+const MapPage = page(() => import('@/pages/MapPage'), 'MapPage');
+const TelemetryPage = page(() => import('@/pages/TelemetryPage'), 'TelemetryPage');
+const AlertsPage = page(() => import('@/pages/AlertsPage'), 'AlertsPage');
+const ControlPage = page(() => import('@/pages/ControlPage'), 'ControlPage');
+const RulesPage = page(() => import('@/pages/RulesPage'), 'RulesPage');
+const OtaPage = page(() => import('@/pages/OtaPage'), 'OtaPage');
+const UsersPage = page(() => import('@/pages/UsersPage'), 'UsersPage');
+const SettingsPage = page(() => import('@/pages/SettingsPage'), 'SettingsPage');
+const ReportsPage = page(() => import('@/pages/ReportsPage'), 'ReportsPage');
+const AnalyticsPage = page(() => import('@/pages/AnalyticsPage'), 'AnalyticsPage');
+const ShareViewPage = page(() => import('@/pages/ShareViewPage'), 'ShareViewPage');
+const PagesPage = page(() => import('@/pages/PagesPage'), 'PagesPage');
+const PageBuilderPage = page(() => import('@/pages/PageBuilderPage'), 'PageBuilderPage');
+const PagePreviewPage = page(() => import('@/pages/PagePreviewPage'), 'PagePreviewPage');
+const OverseerPage = page(() => import('@/pages/OverseerPage'), 'OverseerPage');
+
+function Guard({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
+  const isAuthenticated = useAuthStore(s => s.isAuthenticated);
+  if (isAuthenticated !== signedIn) return <Navigate to={signedIn ? '/login' : '/dashboard'} replace />;
   return <>{children}</>;
 }
 
-function PublicRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated } = useAuthStore();
-  if (isAuthenticated) return <Navigate to="/dashboard" replace />;
-  return <>{children}</>;
+/** The server enforces this too; here it only avoids showing an empty page. */
+function OverseerOnly({ children }: { children: ReactNode }) {
+  const allowed = useAuthStore(s => s.user?.isPlatformAdmin);
+  if (allowed === undefined) return <PageLoading />; // still asking the server
+  return allowed ? <>{children}</> : <Navigate to="/dashboard" replace />;
+}
+
+function AdminOnly({ children }: { children: ReactNode }) {
+  const role = useAuthStore(s => s.user?.role);
+  return role === 'admin' || role === 'super_admin' ? <>{children}</> : <Navigate to="/dashboard" replace />;
 }
 
 export default function App() {
   return (
     <>
-    <Routes>
-      <Route path="/login"    element={<PublicRoute><LoginPage /></PublicRoute>} />
-      <Route path="/register" element={<PublicRoute><RegisterPage /></PublicRoute>} />
-      <Route path="/s/:token" element={<ShareViewPage />} />
+      <Suspense fallback={<PageLoading />}>
+        <Routes>
+          <Route path="/login" element={<Guard signedIn={false}><LoginPage /></Guard>} />
+          <Route path="/register" element={<Guard signedIn={false}><RegisterPage /></Guard>} />
+          <Route path="/s/:token" element={<ShareViewPage />} />
 
-      <Route path="/" element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
-        <Route index element={<Navigate to="/dashboard" replace />} />
-        <Route path="dashboard"   element={<DashboardPage />} />
-        <Route path="devices"     element={<DevicesPage />} />
-        <Route path="devices/:id" element={<DeviceDetailPage />} />
-        <Route path="map"         element={<MapPage />} />
-        <Route path="telemetry"   element={<TelemetryPage />} />
-        <Route path="alerts"      element={<AlertsPage />} />
-        <Route path="control"     element={<ControlPage />} />
-        <Route path="rules"       element={<RulesPage />} />
-        <Route path="ota"         element={<OtaPage />} />
-        <Route path="reports"     element={<ReportsPage />} />
-        <Route path="analytics"   element={<AnalyticsPage />} />
-        <Route path="users"       element={<UsersPage />} />
-        <Route path="settings"    element={<SettingsPage />} />
-        <Route path="pages"              element={<PagesPage />} />
-        <Route path="pages/:id"         element={<PageBuilderPage />} />
-        <Route path="pages/:id/preview" element={<PagePreviewPage />} />
-      </Route>
+          <Route path="/" element={<Guard signedIn><AppLayout /></Guard>}>
+            <Route index element={<Navigate to="/dashboard" replace />} />
+            <Route path="dashboard" element={<DashboardPage />} />
+            <Route path="devices" element={<DevicesPage />} />
+            <Route path="devices/:id" element={<DeviceDetailPage />} />
+            <Route path="map" element={<MapPage />} />
+            <Route path="telemetry" element={<TelemetryPage />} />
+            <Route path="alerts" element={<AlertsPage />} />
+            <Route path="control" element={<ControlPage />} />
+            <Route path="rules" element={<RulesPage />} />
+            <Route path="ota" element={<OtaPage />} />
+            <Route path="reports" element={<ReportsPage />} />
+            <Route path="analytics" element={<AnalyticsPage />} />
+            <Route path="users" element={<AdminOnly><UsersPage /></AdminOnly>} />
+            <Route path="settings" element={<SettingsPage />} />
+            <Route path="pages" element={<PagesPage />} />
+            <Route path="pages/:id" element={<PageBuilderPage />} />
+            <Route path="pages/:id/preview" element={<PagePreviewPage />} />
+            <Route path="overseer" element={<OverseerOnly><OverseerPage /></OverseerOnly>} />
+          </Route>
 
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
-    </Routes>
-    <PWAInstallPrompt />
+          <Route path="*" element={<Navigate to="/dashboard" replace />} />
+        </Routes>
+      </Suspense>
+      <PWAInstallPrompt />
     </>
   );
 }

@@ -1,0 +1,122 @@
+import runtime from './report.client.js?raw';
+import runtimeUrl from './report.client.js?url&no-inline';
+import css from './report.css?raw';
+import apiClient from '@/api/client';
+import { telemetryApi } from '@/api/telemetry';
+
+export interface ExportField { key: string; label: string; unit: string; color?: string; kind: 'number' | 'text' }
+type Cell = number | string | null;
+export interface DeviceExport {
+  device: { id: string; name: string; category: string; serial: string; description: string; since: number };
+  from: number; to: number; total: number; bucketMs: number;
+  t: number[]; fields: ExportField[]; cols: Record<string, Cell[]>;
+  lo?: Record<string, Array<number | null>>; hi?: Record<string, Array<number | null>>;
+  track: Array<[number, number, number]>;
+  alerts: Array<{ t: number; title: string; message: string; severity: string }>;
+  /** The period before, moved onto this one: [time, average]. */
+  prev?: Record<string, Array<[number, number]>>;
+}
+export interface Told { text: string; t: number | null; tone?: 'warn' | 'bad'; deviceId: string; device: string; field?: string }
+export interface Story { headline: string; summary: string; advice: string; highlights: Told[] }
+export interface Sections { compare: boolean; side: boolean; together: boolean; reliability: boolean; rhythm: boolean; track: boolean; readings: boolean }
+export interface ReportData { title: string; note: string; org: string; tz: string; from: number; to: number; devices: DeviceExport[]; story: Story | null; show: Sections }
+
+/** Readings carried by one report. More than this and long periods are grouped, keeping every low and high. */
+const ROWS = 60_000;
+export const MAX_DEVICES = 12;
+
+export async function loadReport(ask: { deviceIds: string[]; from: number; to: number; tz: string; compare: boolean }): Promise<{ devices: DeviceExport[]; story: Story | null }> {
+  const { from, to } = ask, rows = Math.floor(ROWS / ask.deviceIds.length);
+  const devices: DeviceExport[] = [];
+  const queue = ask.deviceIds.map((id, i) => ({ id, i }));
+  const worker = async () => {
+    for (let job = queue.shift(); job; job = queue.shift()) {
+      const { data } = await apiClient.get<DeviceExport>(`/export/device/${job.id}`, { params: { from, to, rows }, timeout: 120_000 });
+      const keys = data.fields.filter(f => f.kind === 'number').map(f => f.key).slice(0, 12);
+      if (ask.compare && keys.length) {
+        const before = await telemetryApi.timeseries(job.id, keys, from - (to - from), from - 1, 400);
+        data.prev = Object.fromEntries(keys.flatMap(k => (before.series[k]?.length ? [[k, before.series[k].map(([t, v]): [number, number] => [t + (to - from), Number(v.toPrecision(6))])]] : [])));
+      }
+      devices[job.i] = data;
+    }
+  };
+  const [story] = await Promise.all([
+    apiClient.get<Story>('/insights/story', { params: { deviceIds: ask.deviceIds.join(','), from, to, tz: ask.tz }, timeout: 120_000 }).then(r => (r.data.headline ? r.data : null)).catch(() => null),
+    worker(), worker(), worker(),
+  ]);
+  return { devices, story };
+}
+
+/** Only the chosen parameters. */
+export function pickFields(d: DeviceExport, keys: string[]): DeviceExport {
+  if (!keys.length) return d;
+  return { ...d, fields: d.fields.filter(f => keys.includes(f.key)) };
+}
+
+const FONTS = 'https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Geist:wght@400..600&display=swap';
+let fontFaces: Promise<string> | null = null;
+/** Orion's typefaces as text, so the file looks right offline. Without a connection it falls back to the reader's own. */
+export function fonts(): Promise<string> {
+  fontFaces ??= (async () => {
+    const sheet = await (await fetch(FONTS)).text();
+    const faces = [...sheet.matchAll(/\/\* latin(?:-ext)? \*\/\s*(@font-face\s*{[^}]*})/g)].map(m => m[1]);
+    return (await Promise.all(faces.map(async face => {
+      const url = face.match(/url\((https:[^)]+)\)/)?.[1];
+      if (!url) return '';
+      const blob = await (await fetch(url)).blob();
+      const data = await new Promise<string>((done, fail) => { const r = new FileReader(); r.onload = () => done(String(r.result)); r.onerror = fail; r.readAsDataURL(blob); });
+      return face.replace(url, data);
+    }))).join('\n');
+  })().catch(() => { fontFaces = null; return ''; });
+  return fontFaces;
+}
+
+const text = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const short = (v: Cell) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toPrecision(7)) : v);
+
+/**
+ * The report as one HTML document. The preview runs inside Orion, whose security policy only allows scripts that come
+ * as files, so it links to them; the exported file carries everything inside itself.
+ */
+export function reportHtml(r: ReportData, opts: { preview: boolean; dark?: boolean; still?: boolean; faces?: string }): string {
+  const total = r.devices.reduce((n, d) => n + d.total, 0);
+  const data = JSON.stringify({
+    ...r, created: Date.now(), dark: opts.dark, still: opts.still,
+    headline: total ? `${total.toLocaleString('en-GB')} readings from ${r.devices.length === 1 ? r.devices[0].device.name : `${r.devices.length} devices`}` : 'No readings arrived in this period',
+    summary: total ? '' : 'Choose a different period, or check that the devices are switched on and connected.',
+    devices: r.devices.map(d => {
+      let last = 0;
+      const cols = (c?: Record<string, Cell[]>) => c && Object.fromEntries(d.fields.filter(f => c[f.key]).map(f => [f.key, c[f.key].map(short)]));
+      return { ...d, t0: 0, t: d.t.map(t => { const step = Math.round(t) - last; last += step; return step; }), cols: cols(d.cols), lo: cols(d.lo), hi: cols(d.hi) };
+    }),
+  }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const base = typeof location === 'undefined' ? '' : location.origin;
+  // The preview asks for its typefaces last, so a slow connection never leaves it blank.
+  return `<!DOCTYPE html>
+<html lang="en"${opts.dark ? ' class="dark"' : ''}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+${opts.preview ? '' : `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data: blob:">\n`}<title>${text(r.title)}</title>
+${opts.preview ? '' : `<style>${opts.faces ?? ''}</style>`}
+<style>${css}</style>
+</head>
+<body>
+<noscript><p style="padding:24px">Open this file in a web browser to see the report.</p></noscript>
+<script type="application/json" id="data">${data}</script>
+${opts.preview ? `<script src="${base}${runtimeUrl}"></script><link rel="stylesheet" href="${FONTS.replace(/&/g, '&amp;')}">` : `<script>${runtime.replace(/<\/script/gi, '<\\/script')}</script>`}
+</body>
+</html>`;
+}
+
+/** Turns the picture the preview drew into a PNG at twice its size. */
+export async function toPng(p: { svg: string; w: number; h: number }): Promise<Blob> {
+  const img = new Image();
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(p.svg)}`;
+  await img.decode();
+  await new Promise(r => setTimeout(r, 120)); // embedded typefaces settle one step after the image does
+  const canvas = Object.assign(document.createElement('canvas'), { width: p.w * 2, height: p.h * 2 });
+  canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return new Promise((done, fail) => canvas.toBlob(b => (b ? done(b) : fail(new Error('The picture could not be made'))), 'image/png'));
+}

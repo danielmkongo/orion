@@ -13,3 +13,6 @@ coverage/
 Thumbs.db
 uploads/
 firmware/
+infra/mosquitto.passwd
+.env.*
+!.env.example

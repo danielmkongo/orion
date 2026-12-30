@@ -73,10 +73,6 @@ const PROTOCOLS: { value: DeviceProtocol; label: string }[] = [
 const CHART_TYPES: { value: DataField['chartType']; label: string; Icon: React.FC<any> }[] = [
   { value: 'line',    label: 'Line',    Icon: LineChart    },
   { value: 'area',    label: 'Area',    Icon: AreaChart    },
-  { value: 'bar',     label: 'Bar',     Icon: BarChart2    },
-  { value: 'gauge',   label: 'Gauge',   Icon: Gauge        },
-  { value: 'scatter', label: 'Scatter', Icon: ScatterChart },
-  { value: 'level',   label: 'Level',   Icon: Thermometer  },
 ];
 
 const CHART_COLORS = ['#FF6A30','#5B8DEF','#22C55E','#F59E0B','#8B5CF6','#06B6D4','#F43F5E','#0ea5e9'];
@@ -261,62 +257,6 @@ function GraphPreview({ field, compact }: { field: DataField; compact?: boolean 
             <path d={linePath} fill="none" stroke={c} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
           </svg>
         );
-      case 'bar':
-        return (
-          <svg viewBox={`0 0 100 ${h}`} preserveAspectRatio="none" style={{ width: '100%', height: h, display: 'block' }}>
-            {vals.map((v, i) => {
-              const bh = ((v - min) / range) * (h - 4);
-              return <rect key={i} x={i * (100 / vals.length) + 0.5} y={h - bh} width={100 / vals.length - 1} height={bh} fill={c} fillOpacity={0.75} />;
-            })}
-          </svg>
-        );
-      case 'gauge': {
-        const pct = 0.65;
-        const r = 38, cx = 50, cy = 52;
-        const startAngle = Math.PI, endAngle = 2 * Math.PI;
-        const angle = startAngle + pct * (endAngle - startAngle);
-        const x1 = cx + r * Math.cos(startAngle), y1 = cy + r * Math.sin(startAngle);
-        const x2 = cx + r * Math.cos(angle), y2 = cy + r * Math.sin(angle);
-        const nx = cx + 28 * Math.cos(angle), ny = cy + 28 * Math.sin(angle);
-        return (
-          <svg viewBox="0 0 100 60" style={{ width: '100%', height: h, display: 'block' }}>
-            <path d={`M ${x1} ${y1} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`} fill="none" stroke="rgba(255,255,255,0.1)" strokeWidth="6" />
-            <path d={`M ${x1} ${y1} A ${r} ${r} 0 0 1 ${x2} ${y2}`} fill="none" stroke={c} strokeWidth="6" />
-            <line x1={cx} y1={cy} x2={nx} y2={ny} stroke="white" strokeWidth="1.5" strokeLinecap="round" />
-            <circle cx={cx} cy={cy} r="3" fill="white" />
-          </svg>
-        );
-      }
-      case 'scatter':
-        return (
-          <svg viewBox={`0 0 100 ${h}`} preserveAspectRatio="none" style={{ width: '100%', height: h, display: 'block' }}>
-            {vals.map((v, i) => {
-              const cx = (i / (vals.length - 1)) * 96 + 2;
-              const cy = ((max - v) / range) * (h - 4) + 2;
-              return <circle key={i} cx={cx} cy={cy} r="2" fill={c} fillOpacity={0.8} />;
-            })}
-          </svg>
-        );
-      case 'level': {
-        const fillPct = 0.65;
-        const tankH = h - 4, tankY = 2, tankX = 34, tankW = 32;
-        const fillH = tankH * fillPct;
-        const fillY = tankY + tankH - fillH;
-        const marks = [0.25, 0.5, 0.75];
-        return (
-          <svg viewBox={`0 0 100 ${h}`} style={{ width: '100%', height: h, display: 'block' }}>
-            {marks.map(m => (
-              <line key={m} x1={tankX} y1={tankY + tankH * (1 - m)} x2={tankX + tankW} y2={tankY + tankH * (1 - m)}
-                stroke="rgba(255,255,255,0.12)" strokeWidth="0.8" strokeDasharray="2,2" />
-            ))}
-            <rect x={tankX} y={fillY} width={tankW} height={fillH} fill={c} fillOpacity="0.75" rx="1" />
-            <rect x={tankX} y={tankY} width={tankW} height={tankH} fill="none" stroke={c} strokeWidth="1.5" rx="2" strokeOpacity="0.6" />
-            <text x={tankX + tankW / 2} y={tankY + tankH / 2 + 4} textAnchor="middle" fill="white" fontSize="9" fontFamily="monospace">
-              {Math.round(fillPct * 100)}%
-            </text>
-          </svg>
-        );
-      }
       default: // line
         return (
           <svg viewBox={`0 0 100 ${h}`} preserveAspectRatio="none" style={{ width: '100%', height: h, display: 'block' }}>

@@ -1,14 +1,32 @@
 import apiClient from './client';
 
+/** [time (real UTC ms), average, minimum, maximum, readings in the group] */
+export type SeriesPoint = [number, number, number, number, number];
+
+export interface Timeseries {
+  from: number;
+  to: number;
+  /** 0 when every single reading is present, otherwise the size of each group. */
+  bucketMs: number;
+  lastDataAt: number | null;
+  series: Record<string, SeriesPoint[]>;
+  stats: Record<string, { min: number; max: number; avg: number; count: number; last: number | null }>;
+}
+
 export const telemetryApi = {
   latest: (deviceId: string) =>
     apiClient.get(`/telemetry/latest`, { params: { deviceId } }).then(r => r.data),
 
-  series: (deviceId: string, field: string, from?: string, to?: string, limit?: number) =>
-    apiClient.get<{ field: string; deviceId: string; data: Array<{ ts: string; value: number }> }>(
-      '/telemetry/series',
-      { params: { deviceId, field, from, to, limit } }
-    ).then(r => r.data),
+  /** One field over the last `ms` milliseconds, up to now, in real time. */
+  recent: (deviceId: string, field: string, ms: number, points = 300) =>
+    telemetryApi.timeseries(deviceId, [field], Date.now() - ms, Date.now(), points)
+      .then(r => ({ data: (r.series[field] ?? []).map(([ts, value]) => ({ ts, value })) })),
+
+  /** The chart endpoint: the whole window, any number of fields, real timestamps. */
+  timeseries: (deviceId: string, fields: string[], from: number, to: number, points = 400) =>
+    apiClient.get<Timeseries>('/telemetry/timeseries', {
+      params: { deviceId, fields: fields.join(','), from: Math.round(from), to: Math.round(to), points },
+    }).then(r => r.data),
 
   query: (params: { deviceId?: string; from?: string; to?: string; limit?: number }) =>
     apiClient.get('/telemetry', { params }).then(r => r.data),

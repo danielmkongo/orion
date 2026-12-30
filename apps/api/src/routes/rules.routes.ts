@@ -1,6 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { Rule } from '../models/Rule.js';
 import { requirePermission } from '../middleware/auth.js';
+import { pick } from '../lib/input.js';
+
+const EDITABLE = ['name', 'description', 'triggerType', 'deviceIds', 'tags', 'conditions', 'conditionLogic', 'actions', 'isEnabled', 'cooldownSeconds', 'priority'] as const;
 
 export async function rulesRoutes(app: FastifyInstance) {
   app.get('/rules', { preHandler: requirePermission('rules:read') }, async (req, reply) => {
@@ -16,9 +19,8 @@ export async function rulesRoutes(app: FastifyInstance) {
   });
 
   app.post('/rules', { preHandler: requirePermission('rules:write') }, async (req, reply) => {
-    const body = req.body as any;
     const rule = await Rule.create({
-      ...body,
+      ...pick(req.body, EDITABLE),
       orgId: req.user.orgId,
       createdBy: req.user.sub,
     });
@@ -29,8 +31,8 @@ export async function rulesRoutes(app: FastifyInstance) {
     const { id } = req.params as any;
     const rule = await Rule.findOneAndUpdate(
       { _id: id, orgId: req.user.orgId },
-      { $set: req.body as any },
-      { new: true }
+      { $set: pick(req.body, EDITABLE) },
+      { new: true, runValidators: true }
     );
     if (!rule) return reply.code(404).send({ error: 'Rule not found' });
     return reply.send(rule);

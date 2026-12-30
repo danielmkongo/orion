@@ -4,6 +4,7 @@
  * Access via /pages/:id/preview (opens in new tab from the builder).
  */
 
+import { Gauge } from '@/components/charts/Gauge';
 import React from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -11,10 +12,9 @@ import apiClient from '@/api/client';
 import { ArrowLeft, Globe, Lock } from 'lucide-react';
 import { LineChart, BarChart } from '@/components/charts/Charts';
 import { useFmtTs } from '@/lib/use-fmt-ts';
-import { APIProvider, Map, AdvancedMarker } from '@vis.gl/react-google-maps';
+import { OrionMap } from '@/components/map';
+import { readLocation } from '@/lib/geo';
 
-const GMAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-const MAP_ID = import.meta.env.VITE_GOOGLE_MAP_ID || 'DEMO_MAP_ID';
 
 /* ── Sparkline ───────────────────────────────────────────────────────── */
 function Sparkline({ points, color }: { points: number[]; color: string }) {
@@ -33,13 +33,6 @@ function Sparkline({ points, color }: { points: number[]; color: string }) {
 /* ── Widget content ─────────────────────────────────────────────────── */
 function PreviewWidgetContent({ widget, data, contentH = 200 }: { widget: any; data: any; contentH: number }) {
   const { displayTz } = useFmtTs();
-  const { data: previewDevice } = useQuery({
-    queryKey: ['preview-device-tz', widget.deviceId],
-    queryFn: () => apiClient.get(`/devices/${widget.deviceId}`).then(r => r.data),
-    enabled: !!widget.deviceId && ['line_chart', 'multi_line_chart', 'bar_chart'].includes(widget.type),
-  });
-  const storedTz = previewDevice?.timestampFormat === 'utc' ? undefined : (previewDevice?.timezone || 'Africa/Nairobi');
-  const previewClockOffset = previewDevice?.clockOffsetMin ?? 0;
   const chartH = Math.max(80, contentH - 20);
   const empty = (msg = 'No data') => (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', fontSize: 12, color: 'hsl(var(--muted-fg))', fontFamily: 'var(--font-mono)' }}>{msg}</div>
@@ -53,7 +46,7 @@ function PreviewWidgetContent({ widget, data, contentH = 200 }: { widget: any; d
         <div style={{ fontFamily: 'var(--font-display)', fontSize: `clamp(22px,${Math.max(22, contentH / 5)}px,64px)`, lineHeight: 1, color: 'hsl(var(--primary))' }}>
           {val !== undefined ? Number(val).toFixed(2) : <span className="dim">—</span>}
         </div>
-        {data?.timestamp && <div className="mono faint" style={{ fontSize: 9 }}>{new Date(data.timestamp).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'UTC' })}</div>}
+        {data?.timestamp && <div className="mono faint" style={{ fontSize: 9 }}>{new Date(data.timestamp).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: displayTz })}</div>}
       </div>
     );
   }
@@ -81,24 +74,7 @@ function PreviewWidgetContent({ widget, data, contentH = 200 }: { widget: any; d
   }
 
   if (widget.type === 'gauge') {
-    const val = data?.fields?.[widget.field];
-    const cfgMin = (widget.config?.min ?? 0) as number;
-    const cfgMax = (widget.config?.max ?? 100) as number;
-    const pct = val !== undefined ? Math.min(100, Math.max(0, ((val - cfgMin) / (cfgMax - cfgMin)) * 100)) : 0;
-    const r = 48; const cx = 70; const cy = 66;
-    const start = Math.PI * 0.75; const end = Math.PI * 2.25;
-    const arc = (a: number) => ({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
-    const s = arc(start); const e = arc(end); const a = arc(start + (end - start) * pct / 100);
-    return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%' }}>
-        <svg viewBox="0 0 140 100" style={{ width: '100%', maxWidth: Math.min(140, contentH * 1.4), height: 'auto' }}>
-          <path d={`M ${s.x} ${s.y} A ${r} ${r} 0 1 1 ${e.x} ${e.y}`} fill="none" stroke="hsl(var(--rule))" strokeWidth={9} strokeLinecap="round" />
-          {pct > 0 && <path d={`M ${s.x} ${s.y} A ${r} ${r} 0 ${pct > 50 ? 1 : 0} 1 ${a.x} ${a.y}`} fill="none" stroke="hsl(var(--primary))" strokeWidth={9} strokeLinecap="round" />}
-          <text x={cx} y={cy} textAnchor="middle" fill="hsl(var(--fg))" style={{ fontFamily: 'var(--font-display)', fontSize: 20 }}>{val?.toFixed(1) ?? '—'}</text>
-          <text x={cx} y={cx + 14} textAnchor="middle" fill="hsl(var(--muted-fg))" style={{ fontFamily: 'var(--font-mono)', fontSize: 7.5 }}>{widget.field ?? ''}</text>
-        </svg>
-      </div>
-    );
+    return <div style={{ height: '100%', padding: 6 }}><Gauge value={data?.fields?.[widget.field]} min={widget.config?.min as number | undefined} max={widget.config?.max as number | undefined} label={(widget.field ?? '').replace(/_/g, ' ')} /></div>;
   }
 
   if (widget.type === 'level') {
@@ -144,7 +120,7 @@ function PreviewWidgetContent({ widget, data, contentH = 200 }: { widget: any; d
   if (widget.type === 'line_chart') {
     const pts = (Array.isArray(data) ? data : []).map((p: any) => ({ ts: new Date(p.ts).getTime(), value: p.value }));
     return pts.length > 0
-      ? <div style={{ padding: '4px 0', height: '100%' }}><LineChart series={[{ name: widget.field ?? '', data: pts, color: 'hsl(var(--primary))' }]} height={chartH} showArea storedTz={storedTz} displayTz={displayTz} clockOffsetMin={previewClockOffset} /></div>
+      ? <div style={{ padding: '4px 0', height: '100%' }}><LineChart series={[{ name: widget.field ?? '', data: pts, color: 'hsl(var(--primary))' }]} height={chartH} showArea displayTz={displayTz} /></div>
       : empty('No data yet');
   }
 
@@ -155,12 +131,12 @@ function PreviewWidgetContent({ widget, data, contentH = 200 }: { widget: any; d
       name: s.name ?? '', color: s.color || 'hsl(var(--primary))',
       data: (s.data ?? []).map((p: any) => ({ ts: new Date(p.ts).getTime(), value: p.value })),
     }));
-    return <div style={{ padding: '4px 0', height: '100%' }}><LineChart series={chartSeries} height={chartH} storedTz={storedTz} displayTz={displayTz} clockOffsetMin={previewClockOffset} /></div>;
+    return <div style={{ padding: '4px 0', height: '100%' }}><LineChart series={chartSeries} height={chartH} displayTz={displayTz} /></div>;
   }
 
   if (widget.type === 'bar_chart') {
     const pts = (Array.isArray(data) ? data : []).slice(-24).map((p: any) => ({
-      label: new Date(p.ts).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }),
+      label: new Date(p.ts).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: displayTz }),
       value: p.value,
     }));
     return pts.length > 0
@@ -206,7 +182,7 @@ function PreviewWidgetContent({ widget, data, contentH = 200 }: { widget: any; d
         <table style={{ width: '100%', fontSize: 11, fontFamily: 'var(--font-mono)', borderCollapse: 'collapse' }}>
           <tbody>
             {entries.map(([k, v], i) => (
-              <tr key={k} style={{ background: i % 2 === 0 ? 'transparent' : 'hsl(var(--surface-hover))' }}>
+              <tr key={k} style={{ background: i % 2 === 0 ? 'transparent' : 'hsl(var(--muted))' }}>
                 <td style={{ padding: '6px 12px', color: 'hsl(var(--muted-fg))', borderBottom: '1px solid hsl(var(--rule-ghost))' }}>{k.replace(/_/g, ' ')}</td>
                 <td style={{ padding: '6px 12px', textAlign: 'right', borderBottom: '1px solid hsl(var(--rule-ghost))', fontVariantNumeric: 'tabular-nums' }}>{(v as number).toFixed(3)}</td>
               </tr>
@@ -234,22 +210,12 @@ function PreviewWidgetContent({ widget, data, contentH = 200 }: { widget: any; d
 
   if (widget.type === 'map') {
     const mapData = data ?? { devices: [], geofences: [] };
-    const devices: any[] = (mapData.devices ?? []).filter((d: any) => d?.location?.lat);
-    if (!GMAPS_KEY || devices.length === 0) return empty('No location data');
-    const center = { lat: devices[0].location.lat, lng: devices[0].location.lng ?? devices[0].location.lon ?? 0 };
-    return (
-      <APIProvider apiKey={GMAPS_KEY}>
-        <Map mapId={MAP_ID} defaultCenter={center} defaultZoom={devices.length > 1 ? 8 : 13}
-          mapTypeId="satellite" style={{ width: '100%', height: '100%' }}
-          gestureHandling="cooperative" streetViewControl={false} mapTypeControl={false} fullscreenControl={false}>
-          {devices.map((d: any) => (
-            <AdvancedMarker key={d._id} position={{ lat: d.location.lat, lng: d.location.lng ?? d.location.lon ?? 0 }}>
-              <div style={{ width: 10, height: 10, borderRadius: '50%', background: 'hsl(var(--primary))', border: '2px solid #fff', boxShadow: '0 2px 6px rgba(0,0,0,0.4)' }} />
-            </AdvancedMarker>
-          ))}
-        </Map>
-      </APIProvider>
-    );
+    const pins = ((mapData.devices ?? []) as any[]).flatMap(d => {
+      const position = readLocation(d.location);
+      return position ? [{ id: String(d._id), position, live: d.status === 'online', label: d.name }] : [];
+    });
+    if (!pins.length) return empty('No location data');
+    return <OrionMap embedded pins={pins} />;
   }
 
   if (widget.type === 'text') {
@@ -301,7 +267,7 @@ function PreviewWidgetCard({ widget, data, contentH }: { widget: any; data: any;
   return (
     <div className="panel" style={{ height: '100%', display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden', borderTop: `2px solid ${accent}` }}>
       {widget.type !== 'text' && (
-        <div style={{ padding: '7px 12px', borderBottom: '1px solid hsl(var(--rule-ghost))', flexShrink: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'hsl(var(--surface-active))' }}>
+        <div style={{ padding: '7px 12px', borderBottom: '1px solid hsl(var(--rule-ghost))', flexShrink: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'hsl(var(--surface-raised))' }}>
           <span style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{widget.title}</span>
           <span className="mono faint" style={{ fontSize: 8.5, letterSpacing: '0.1em', flexShrink: 0, marginLeft: 8 }}>{widget.type.replace(/_/g, ' ').toUpperCase()}</span>
         </div>

@@ -1,45 +1,11 @@
 import mqtt from 'mqtt';
 import { Device } from '../models/Device.js';
-import { Command } from '../models/Command.js';
-import { telemetryService } from './telemetry.service.js';
-import { realtimeService } from './realtime.service.js';
+import { config } from '../config/index.js';
+import { commandService, ackStatus } from './command.service.js';
+import { ingestFromDevice, parsePayload } from './ingest.service.js';
 import { commandBus } from './command-bus.js';
 
-const BROKER_URL = process.env.MQTT_BROKER_URL ?? 'mqtt://45.79.206.183:1883';
-
-function coerce(val: string | undefined): string | number | boolean {
-  if (val === undefined) return '';
-  if (val === 'true') return true;
-  if (val === 'false') return false;
-  const n = Number(val);
-  if (!isNaN(n) && val !== '') return n;
-  return val;
-}
-
-function parsePayload(raw: string, format: string): Record<string, unknown> {
-  try {
-    switch (format) {
-      case 'csv': {
-        const lines = raw.trim().split('\n');
-        if (lines.length < 2) return {};
-        const keys = lines[0].split(',').map(s => s.trim());
-        const vals = lines[1].split(',').map(s => s.trim());
-        return Object.fromEntries(keys.map((k, i) => [k, coerce(vals[i])]));
-      }
-      case 'raw':
-        return Object.fromEntries(raw.split('&').map(p => { const [k, v] = p.split('='); return [k.trim(), coerce(v?.trim())]; }));
-      case 'xml': {
-        const obj: Record<string, unknown> = {};
-        for (const m of raw.matchAll(/<(\w+)>([^<]*)<\/\1>/g)) obj[m[1]] = coerce(m[2]);
-        return obj;
-      }
-      default:
-        return JSON.parse(raw);
-    }
-  } catch {
-    return {};
-  }
-}
+const MAX_MESSAGE = 64 * 1024;
 
 function formatPayload(data: Record<string, unknown>, format: string): string {
   switch (format) {
@@ -54,7 +20,13 @@ class MqttService {
   private client: mqtt.MqttClient | null = null;
 
   start() {
-    this.client = mqtt.connect(BROKER_URL, {
+    if (!config.mqttBrokerUrl) {
+      console.log('📡 MQTT bridge off (MQTT_BROKER_URL not set)');
+      return;
+    }
+    this.client = mqtt.connect(config.mqttBrokerUrl, {
+      username: config.mqttUsername || undefined,
+      password: config.mqttPassword || undefined,
       clientId: `orion-bridge-${Math.random().toString(16).slice(2, 10)}`,
       clean: true,
       reconnectPeriod: 5_000,
@@ -62,14 +34,15 @@ class MqttService {
     });
 
     this.client.on('connect', () => {
-      console.log(`📡 MQTT connected to ${BROKER_URL}`);
+      console.log('📡 MQTT connected');
       // Topics: /{serial}/data and /{serial}/commands/{cmdId}/ack
       this.client!.subscribe('+/+/data', { qos: 1 });
       this.client!.subscribe('+/+/commands/+/ack', { qos: 1 });
     });
 
     this.client.on('message', (topic, message) => {
-      this.handleMessage(topic, message.toString()).catch(() => {});
+      if (message.length > MAX_MESSAGE) return;
+      this.handleMessage(topic, message.toString()).catch(err => console.error('[mqtt]', err.message));
     });
 
     this.client.on('error', err => console.error('MQTT error:', err.message));
@@ -95,37 +68,39 @@ class MqttService {
     }
   }
 
-  private async handleTelemetry(serial: string, raw: string) {
-    const device = await Device.findOne({ serialNumber: serial }).lean() as any;
-    if (!device) return;
-
-    const body = parsePayload(raw, device.payloadFormat ?? 'json');
-    // Optional apiKey verification
-    if (body.api_key && body.api_key !== device.apiKey) return;
-
-    const fields: Record<string, number | string | boolean> = {};
-    for (const [k, v] of Object.entries(body)) {
-      if (k !== 'api_key' && k !== 'timestamp' && (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean')) {
-        fields[k] = v;
+  /**
+   * Which device sent this? A key inside the message must match. Without one, the serial number has to
+   * point to exactly one device, so a copied serial in another organisation cannot capture its data.
+   */
+  private async identify(serial: string, raw: string): Promise<{ device: any; body: Record<string, any> } | null> {
+    if (!serial) return null;
+    const candidates = await Device.find({ serialNumber: serial }).limit(10).lean() as any[];
+    for (const device of candidates) {
+      const body = parsePayload(raw, device.payloadFormat);
+      if (body.api_key !== undefined) {
+        if (body.api_key === device.apiKey) return { device, body };
+      } else if (!config.mqttRequireKey && candidates.length === 1) {
+        return { device, body };
       }
     }
-    if (!Object.keys(fields).length) return;
+    return null;
+  }
 
-    const ts = (body.timestamp as string) ?? new Date().toISOString();
-    const deviceId = String(device._id);
-    const orgId = String(device.orgId);
-    await telemetryService.ingest(deviceId, orgId, { deviceId, timestamp: ts, fields });
-    realtimeService.emitTelemetry(orgId, deviceId, fields, undefined, ts);
+  private async handleTelemetry(serial: string, raw: string) {
+    const match = await this.identify(serial, raw);
+    if (!match) return;
+    await ingestFromDevice(match.device, match.body);
+    // It is listening now, so hand over what was ordered while the broker was out of reach.
+    if (match.device.protocol === 'mqtt' && this.client?.connected) {
+      await commandService.deliverPending(String(match.device._id), command => this.publishCommand(match.device, command));
+    }
   }
 
   private async handleAck(serial: string, commandId: string, raw: string) {
-    const device = await Device.findOne({ serialNumber: serial }).lean() as any;
-    if (!device) return;
-
-    const body = parsePayload(raw, device.payloadFormat ?? 'json');
-    const { commandService } = await import('./command.service.js');
-    const status = (body.status as 'acknowledged' | 'executed' | 'failed') ?? 'executed';
-    await commandService.acknowledge(commandId, String(device._id), status, body.response as any, body.errorMessage as string);
+    const match = await this.identify(serial, raw);
+    if (!match) return;
+    const { device, body } = match;
+    await commandService.acknowledge(commandId, String(device._id), ackStatus(body.status), body.response, body.errorMessage);
   }
 
   async deliverCommand(deviceId: string, command: any) {
@@ -134,6 +109,12 @@ class MqttService {
     const device = await Device.findById(deviceId).lean() as any;
     if (!device) return;
 
+    // Devices on other protocols collect their commands themselves; marking them sent would hide them.
+    if (device.protocol === 'mqtt' && !(await commandService.markSent(command._id))) return;
+    this.publishCommand(device, command);
+  }
+
+  private publishCommand(device: any, command: any) {
     const serial = device.serialNumber ?? String(device._id).slice(-8);
     const topic = `/${serial}/commands`;
     const payload = formatPayload(
@@ -141,14 +122,14 @@ class MqttService {
       device.payloadFormat ?? 'json'
     );
 
-    this.client.publish(topic, payload, { qos: 1 });
-    await Command.findByIdAndUpdate(command._id, { $set: { status: 'sent', sentAt: new Date() } });
+    this.client?.publish(topic, payload, { qos: 1 });
   }
 
   publish(topic: string, payload: string) {
-    if (this.client?.connected) {
-      this.client.publish(topic, payload, { qos: 0 });
-    }
+    if (!this.client?.connected) throw new Error('the MQTT broker is not connected');
+    // Command topics belong to the platform; rules may not forge messages on them.
+    if (/\/commands(\/|$)/.test(topic) || /[#+]/.test(topic)) throw new Error('that topic is reserved');
+    this.client.publish(topic, payload, { qos: 0 });
   }
 
   isConnected() {

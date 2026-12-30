@@ -11,127 +11,55 @@ Orion is a data-agnostic IoT platform for hardware projects, research systems, i
 ```
 orion/
 ├── apps/
-│   ├── api/          Fastify REST API + Socket.IO realtime + multi-protocol ingestion
-│   └── web/          React 18 frontend (Vite + Tailwind + ECharts + Google Maps)
-├── packages/
-│   └── shared/       TypeScript types shared across backend + frontend
-└── infra/
-    └── mosquitto.conf MQTT broker configuration
+│   ├── api/          Fastify API, Socket.IO, device ingestion, rules, live demo
+│   └── web/          React 18 app (Vite, Tailwind, own SVG charts, Google Maps)
+├── packages/shared/  TypeScript types and role permissions used by both
+├── infra/            nginx and MQTT broker configuration
+├── scripts/          the secret check that runs before every commit
+└── docs/SERVER.md    putting Orion on a server, keeping it safe, after a break-in
 ```
-
-### Tech Stack
 
 | Layer | Technology |
 |-------|------------|
-| Frontend | React 18, TypeScript, Vite, Tailwind CSS |
-| Charts | Apache ECharts via echarts-for-react |
-| Maps | Google Maps (`@vis.gl/react-google-maps`) |
-| State | Zustand + TanStack Query |
-| Animations | Framer Motion |
-| API | Fastify 4, TypeScript, Node.js 20 |
-| Realtime (dashboard) | Socket.IO 4 |
-| Realtime (devices) | Native WebSocket (`@fastify/websocket`) |
-| Database | MongoDB 7 (Mongoose) |
-| Cache | Redis 7 (ioredis) |
-| Auth | JWT + bcrypt (refresh token rotation) |
-| MQTT | Eclipse Mosquitto / custom broker |
-| Monorepo | pnpm workspaces |
+| Web | React 18, TypeScript, Vite, Tailwind CSS, TanStack Query, Zustand |
+| Maps | Google Maps: satellite and Orion Black. Needs a key, see `apps/web/.env.example` |
+| API | Fastify 5, TypeScript, Node.js |
+| Live updates | Socket.IO for people, WebSocket for devices |
+| Database | MongoDB 7 |
+| Sign-in | Short-lived tokens, one revocable session per browser, bcrypt |
 
 ---
 
-## Quick Start
+## Quick start
 
-### Prerequisites
-
-- Node.js ≥ 20
-- pnpm ≥ 9 (`npm install -g pnpm@9`)
-
-### 1. Install dependencies
+You need Node.js 20.6 or newer (24 LTS recommended), pnpm 9 and a MongoDB on your own computer.
 
 ```bash
 pnpm install
+pnpm dev
 ```
 
-### 2. Configure environment
+Open http://localhost:6002 and create an account. The API runs on port 7001.
 
-Create `apps/api/.env`:
+Without an `apps/api/.env` file the API uses `mongodb://127.0.0.1:27017/orion` and random secrets, so everyone is signed out when it restarts. To keep settings, copy `apps/api/.env.example` to `apps/api/.env` and set `NODE_ENV=development`.
 
-```env
-NODE_ENV=development
-PORT=7001
-MONGODB_URI=mongodb+srv://...
-REDIS_URL=redis://localhost:6379
+**Live demo.** With `DEMO_ENABLED=true` the sign-in page offers a demo with ten simulated devices. Their readings are always up to date, and visitors cannot change anything except by sending commands to those devices.
 
-JWT_SECRET=change-me
-JWT_REFRESH_SECRET=change-me-too
-JWT_EXPIRES_IN=15m
-JWT_REFRESH_EXPIRES_IN=30d
+**Overseer.** The owner of a server can see every workspace, account and device on it. Put their email in `PLATFORM_ADMIN_EMAILS`, then run `pnpm ops overseer <email>`.
 
-MQTT_BROKER_URL=mqtt://your-broker:1883
-INGESTION_SECRET=your-ingestion-secret
-
-FRONTEND_URL=http://localhost:6002
-CORS_ORIGIN=http://localhost:6002
-
-TCP_PORT=8883
-UDP_PORT=8884
-COAP_PORT=5683
-```
-
-Create `apps/web/.env`:
-
-```env
-VITE_API_URL=http://localhost:7001/api/v1
-VITE_SOCKET_URL=http://localhost:7001
-VITE_GOOGLE_MAPS_API_KEY=your-key
-VITE_GOOGLE_MAP_ID=your-map-id
-```
-
-### 3. Seed demo data
+### Checks
 
 ```bash
-pnpm db:seed
-```
-
-Creates:
-- **Organization**: Vortan Demo
-- **Admin**: `admin@vortan.io` / `demo1234`
-- **12 demo devices** across all categories
-- **200 telemetry points** per device
-- Sample alerts, rules, and a default dashboard
-
-### 4. Start development
-
-```bash
-pnpm dev         # all services
-pnpm dev:api     # API only — http://localhost:7001
-pnpm dev:web     # Web only — http://localhost:6002
+pnpm typecheck
+pnpm test            # API tests that need a database run when TEST_MONGODB_URI points at a local MongoDB
+pnpm check:secrets   # also runs before every commit and on GitHub
 ```
 
 ---
 
-## Production Deployment
+## Production
 
-### With PM2 (recommended)
-
-```bash
-# Build
-pnpm build
-
-# Start API
-pm2 start apps/api/dist/index.js --name orion-api
-
-# Serve frontend (after build, put dist/ behind Nginx)
-pnpm --filter @orion/web build
-```
-
-### Environment checklist before going live
-
-- [ ] Set real `JWT_SECRET` and `JWT_REFRESH_SECRET`
-- [ ] Point `MONGODB_URI` to your production cluster
-- [ ] Enable MQTT broker authentication — update `MQTT_BROKER_URL=mqtt://user:pass@host:port`
-- [ ] Put Nginx/Caddy in front with TLS (Let's Encrypt)
-- [ ] Open firewall ports: `443` (HTTPS), `1883` (MQTT), `8883` (TCP), `8884` (UDP), `5683` (CoAP/UDP)
+See [docs/SERVER.md](docs/SERVER.md). In short: build, let nginx serve the finished files, and never run a development server on a public machine.
 
 ---
 
@@ -142,11 +70,11 @@ Every device gets a unique API key on creation. Supported ingestion protocols:
 | Protocol | Status | Port / Endpoint |
 |----------|--------|-----------------|
 | HTTP/HTTPS | ✅ Live | `POST /api/v1/telemetry/ingest` with `X-API-Key` header |
-| MQTT | ✅ Live | Broker — topic `/{serial}/data` |
+| MQTT | ✅ Live | Broker, topic `/{serial}/data`, with the device key as `api_key` in the message |
 | WebSocket | ✅ Live | `ws://host/ws?apiKey=...` |
-| TCP | ✅ Live | Port `8883` — line-delimited, API key on first line |
-| UDP | ✅ Live | Port `8884` — datagram format: `apiKey\|payload` |
-| CoAP | ✅ Live | Port `5683` — `POST coap://host/telemetry` |
+| TCP | Optional, unencrypted | Port `8883` — line-delimited, API key on first line |
+| UDP | Optional, unencrypted | Port `8884` — datagram format: `apiKey\|payload` |
+| CoAP | Optional, unencrypted | Port `5683` — `POST coap://host/telemetry` |
 
 ### HTTP example
 
@@ -282,7 +210,7 @@ DELETE /api/v1/dashboards/:id
 
 ```http
 GET   /api/v1/org
-PATCH /api/v1/org     # Admin only — update name, settings, retention
+PATCH /api/v1/org     # Admin only
 ```
 
 ### Users
@@ -297,12 +225,14 @@ DELETE /api/v1/users/:id
 ### OTA
 
 ```http
-GET    /api/v1/ota/firmware
-POST   /api/v1/ota/firmware
-DELETE /api/v1/ota/firmware/:id
-GET    /api/v1/ota/jobs
-POST   /api/v1/ota/jobs
-PATCH  /api/v1/ota/jobs/:id
+GET    /api/v1/firmware
+POST   /api/v1/firmware
+PATCH  /api/v1/firmware/:id
+DELETE /api/v1/firmware/:id
+GET    /api/v1/ota/check
+GET    /api/v1/ota-jobs
+POST   /api/v1/ota-jobs
+POST   /api/v1/ota-jobs/:id/stop
 ```
 
 ### Health
@@ -357,7 +287,7 @@ ws.onmessage = (msg) => {
 
 | Role | Capabilities |
 |------|-------------|
-| `super_admin` | Full platform access |
+| `super_admin` | Full access to its workspace; the overseer console only when also listed in `PLATFORM_ADMIN_EMAILS` |
 | `admin` | Full org access, manage users and settings |
 | `operator` | Devices, commands, dashboards, rules |
 | `researcher` | Read data, dashboards, reports |

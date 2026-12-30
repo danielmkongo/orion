@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 import App from './App';
+import { useAuthStore } from './store/auth.store';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import './styles/globals.css';
 
@@ -24,11 +25,16 @@ const queryClient = new QueryClient({
   },
 });
 
+// One account's data must never be shown to the next person who signs in on this browser.
+useAuthStore.subscribe((now, before) => {
+  if (before.isAuthenticated && !now.isAuthenticated) queryClient.clear();
+});
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <BrowserRouter>
           <App />
           <Toaster
             position="top-right"

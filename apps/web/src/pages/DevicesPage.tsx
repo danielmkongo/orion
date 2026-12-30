@@ -1,24 +1,19 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence } from 'framer-motion';
 import { Plus, Search, Download, ArrowRight, Trash2 } from 'lucide-react';
+import apiClient from '@/api/client';
 import { devicesApi } from '@/api/devices';
 import { timeAgo } from '@/lib/utils';
-import { Sparkline } from '@/components/charts/Charts';
+import { DeviceTrend } from '@/components/devices/DeviceTrend';
+import { deviceFields } from '@/lib/fields';
 import { DeviceForm } from '@/components/devices/DeviceForm';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import toast from 'react-hot-toast';
 import type { Device } from '@orion/shared';
 
 const STATUSES = ['all', 'online', 'idle', 'error', 'offline'];
-const CATEGORIES = ['all', 'environmental', 'industrial', 'energy', 'water', 'tracker', 'gateway', 'research', 'custom'];
-
-function sparkData(d: any) {
-  return Array.from({ length: 24 }, (_, i) =>
-    30 + Math.sin((i + (d.name?.charCodeAt(0) ?? 0)) / 3) * 12 + Math.cos(i / 2) * 5
-  );
-}
 
 function BatteryBar({ pct }: { pct: number }) {
   const color = pct < 30 ? 'hsl(var(--bad))' : pct < 60 ? 'hsl(var(--warn))' : 'hsl(var(--good))';
@@ -57,6 +52,15 @@ export function DevicesPage() {
   });
 
   const devices = data?.devices ?? [];
+  const { data: stats } = useQuery({ queryKey: ['devices', 'stats'], queryFn: devicesApi.stats });
+  const categories = ['all', ...(stats?.byCategory ?? []).map((c: any) => String(c._id)).sort()];
+  const { data: summary } = useQuery({
+    queryKey: ['telemetry', 'summary'],
+    queryFn: () => apiClient.get<{ data: Array<{ deviceId: string; fields: Record<string, unknown> }> }>('/dashboard/telemetry-summary',
+      { params: { from: Date.now() - 86_400_000, to: Date.now() } }).then(r => r.data.data),
+    staleTime: 60_000,
+  });
+  const latest = useMemo(() => new Map((summary ?? []).map(x => [String(x.deviceId), x.fields])), [summary]);
   const total = data?.total ?? 0;
   const [deleteTarget, setDeleteTarget] = useState<Device | null>(null);
 
@@ -79,7 +83,7 @@ export function DevicesPage() {
           </p>
         </div>
         <div style={{ gridColumn: 3, display: 'flex', alignItems: 'flex-end', gap: '8px', paddingBottom: '20px' }}>
-          <button className="btn btn-sm" style={{ gap: '6px' }}><Download size={13} /> Export CSV</button>
+          <Link className="btn btn-sm" style={{ gap: '6px' }} to="/reports"><Download size={13} /> Export data</Link>
           <button className="btn btn-primary btn-sm" style={{ gap: '6px' }} onClick={() => setShowForm(true)}>
             <Plus size={13} /> New device
           </button>
@@ -110,7 +114,7 @@ export function DevicesPage() {
 
         {/* Category segmented */}
         <div className="seg" style={{ flexWrap: 'wrap' }}>
-          {CATEGORIES.map(c => (
+          {categories.map(c => (
             <button key={c} className={category === c ? 'on' : ''} onClick={() => setCategory(c)} style={{ textTransform: 'capitalize' }}>
               {c === 'all' ? 'All' : c}
             </button>
@@ -158,8 +162,9 @@ export function DevicesPage() {
             <tbody>
               {(devices as any[]).map((d, i) => {
                 const id = d._id ?? d.id;
-                const sp = sparkData(d);
-                const battery = d.meta?.battery ?? d.battery;
+                const values = latest.get(String(id)) ?? {};
+                const main = deviceFields(d, values)[0];
+                const battery = [values.battery, values.battery_level, values.batteryLevel].find((v): v is number => typeof v === 'number' && v >= 0 && v <= 100);
                 return (
                   <tr
                     key={id}
@@ -183,10 +188,9 @@ export function DevicesPage() {
                       {battery != null ? <BatteryBar pct={battery} /> : <span className="faint mono" style={{ fontSize: '10.5px' }}>—</span>}
                     </td>
                     <td className="hide-sm" style={{ width: '220px', minWidth: '220px' }}>
-                      <Sparkline
-                        data={sp}
+                      <DeviceTrend
+                        deviceId={id} field={values[main?.key] === undefined ? undefined : main.key} label={main?.label}
                         color={d.status === 'error' ? 'hsl(var(--bad))' : d.status === 'online' ? 'hsl(var(--primary))' : 'hsl(var(--muted-fg))'}
-                        height={32}
                       />
                     </td>
                     <td className="mono" style={{ fontSize: '11.5px', color: 'hsl(var(--muted-fg))' }}>

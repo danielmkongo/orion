@@ -1,7 +1,10 @@
 import { useState, useMemo, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { errorMessage } from '@/api/client';
+import { useUIStore } from '@/store/ui.store';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Eye, EyeOff, ArrowRight, Loader2, Wifi, BarChart2, Shield, Cpu, Sun, Moon } from 'lucide-react';
+import { Eye, EyeOff, ArrowRight, Loader2, Wifi, BarChart2, Shield, Cpu, Play, Sun, Moon } from 'lucide-react';
 import { authApi } from '@/api/auth';
 import { useAuthStore } from '@/store/auth.store';
 import { OrionMark } from '@/components/ui/OrionLogo';
@@ -211,19 +214,28 @@ function StarField() {
 export function LoginPage() {
   const navigate = useNavigate();
   const { setAuth } = useAuthStore();
-  const [email, setEmail]       = useState('admin@vortan.io');
-  const [password, setPassword] = useState('demo1234');
+  const [email, setEmail]       = useState('');
+  const [password, setPassword] = useState('');
   const [showPwd, setShowPwd]   = useState(false);
   const [loading, setLoading]   = useState(false);
 
-  // Local theme toggle — persists via html class + localStorage
-  const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains('dark'));
-  const toggleTheme = () => {
-    const next = !isDark;
-    document.documentElement.classList.toggle('dark', next);
-    localStorage.setItem('orion-theme', next ? 'dark' : 'light');
-    setIsDark(next);
-  };
+  const [forgot, setForgot]     = useState(false);
+  const { theme, toggleTheme } = useUIStore();
+  const isDark = theme === 'dark';
+  const { data: config } = useQuery({ queryKey: ['auth-config'], queryFn: authApi.config, staleTime: Infinity });
+
+  async function openDemo() {
+    setLoading(true);
+    try {
+      const result = await authApi.demo();
+      setAuth(result.user, result.accessToken, result.refreshToken);
+      navigate('/dashboard');
+    } catch (err) {
+      toast.error(errorMessage(err, 'The demo is not available right now'));
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -233,7 +245,7 @@ export function LoginPage() {
       setAuth(result.user as any, result.accessToken, result.refreshToken);
       navigate('/dashboard');
     } catch (err: any) {
-      toast.error(err.response?.data?.error ?? 'Invalid credentials');
+      toast.error(errorMessage(err, 'Sign-in failed'));
     } finally {
       setLoading(false);
     }
@@ -387,12 +399,6 @@ export function LoginPage() {
             <p style={{ fontSize: 14, color: 'hsl(var(--muted-fg))' }}>Sign in to your workspace</p>
           </div>
 
-          {/* Demo credentials */}
-          <div className="panel" style={{ padding: '12px 16px', marginBottom: 28, borderTop: '2px solid hsl(var(--primary))' }}>
-            <div className="eyebrow" style={{ fontSize: 9, marginBottom: 4, color: 'hsl(var(--primary))' }}>Demo access</div>
-            <p className="mono faint" style={{ fontSize: 12 }}>admin@vortan.io / demo1234</p>
-          </div>
-
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div>
               <label className="eyebrow" style={{ fontSize: 9, display: 'block', marginBottom: 6 }}>Email</label>
@@ -410,10 +416,11 @@ export function LoginPage() {
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                 <label className="eyebrow" style={{ fontSize: 9 }}>Password</label>
-                <button type="button" style={{ fontSize: 11, color: 'hsl(var(--primary))', background: 'none', border: 0, cursor: 'pointer', fontFamily: 'var(--font-sans)' }}>
+                <button type="button" onClick={() => setForgot(v => !v)} style={{ fontSize: 12, color: 'hsl(var(--primary))', background: 'none', border: 0, cursor: 'pointer', fontFamily: 'var(--font-sans)' }}>
                   Forgot password?
                 </button>
               </div>
+              {forgot && <p style={{ fontSize: 13, color: 'hsl(var(--muted-fg))', margin: '0 0 8px' }}>Ask an administrator of your workspace to set a new password for you on the Users page.</p>}
               <div style={{ position: 'relative' }}>
                 <input
                   type={showPwd ? 'text' : 'password'}
@@ -448,12 +455,21 @@ export function LoginPage() {
             </button>
           </form>
 
-          <p style={{ textAlign: 'center', fontSize: 13, color: 'hsl(var(--muted-fg))', marginTop: 24 }}>
-            No account?{' '}
-            <Link to="/register" style={{ color: 'hsl(var(--primary))', fontWeight: 500, textDecoration: 'none' }}>
-              Create workspace
-            </Link>
-          </p>
+          {config?.demo && (
+            <div style={{ marginTop: 28, paddingTop: 24, borderTop: '1px solid hsl(var(--border))' }}>
+              <button type="button" className="btn btn-lg" style={{ width: '100%' }} onClick={openDemo} disabled={loading}>
+                <Play size={14} /> Explore the live demo
+              </button>
+              <p style={{ fontSize: 13, color: 'hsl(var(--muted-fg))', margin: '10px 0 0', textAlign: 'center' }}>Real screens with fresh sample data. No account needed.</p>
+            </div>
+          )}
+
+          {config?.allowSignup && (
+            <p style={{ textAlign: 'center', fontSize: 13, color: 'hsl(var(--muted-fg))', marginTop: 24 }}>
+              No account?{' '}
+              <Link to="/register" style={{ color: 'hsl(var(--primary))', fontWeight: 500, textDecoration: 'none' }}>Create a workspace</Link>
+            </p>
+          )}
         </motion.div>
       </div>
 

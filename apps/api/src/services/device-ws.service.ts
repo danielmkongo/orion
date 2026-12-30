@@ -1,65 +1,59 @@
 import type { FastifyInstance } from 'fastify';
 import { deviceService } from './device.service.js';
-import { telemetryService } from './telemetry.service.js';
-import { realtimeService } from './realtime.service.js';
+import { commandService, ackStatus } from './command.service.js';
+import { ingestFromDevice } from './ingest.service.js';
 import { commandBus } from './command-bus.js';
-import { Command } from '../models/Command.js';
 
 /** Map deviceId → live WebSocket connection. */
 const connections = new Map<string, any>();
 
+function sendCommand(socket: any, command: any) {
+  socket.send(JSON.stringify({ type: 'command', commandId: String(command._id), name: command.name, payload: command.payload ?? {} }));
+}
+
 export async function registerDeviceWs(app: FastifyInstance) {
-  // Route lives at GET /ws?apiKey=… (outside /api/v1 prefix)
-  (app as any).get('/ws', { websocket: true }, async (socket: any, req: any) => {
-    const apiKey = (req.query as any)?.apiKey as string | undefined;
-    if (!apiKey) { socket.close(4001, 'API key required'); return; }
+  // GET /ws?apiKey=… (outside the /api/v1 prefix)
+  app.get('/ws', { websocket: true }, (socket: any, req) => {
+    const key = (req.query as any)?.apiKey ?? req.headers['x-api-key'];
+    if (typeof key !== 'string' || !key) { socket.close(4001, 'API key required'); return; }
 
-    const device = await deviceService.getByApiKey(apiKey);
-    if (!device) { socket.close(4003, 'Invalid API key'); return; }
+    let deviceId: string | undefined;
+    // Handlers attach right away; the first messages wait for the key check.
+    const ready = deviceService.getByApiKey(key).then((device: any) => {
+      if (!device) { socket.close(4003, 'Invalid API key'); return null; }
+      deviceId = String(device._id);
+      connections.set(deviceId, socket);
+      void commandService.deliverPending(deviceId, command => sendCommand(socket, command)).catch(err => console.error('[ws]', err.message));
+      return device;
+    }).catch(() => { socket.close(1011); return null; });
 
-    const deviceId = String((device as any)._id);
-    const orgId    = String((device as any).orgId);
-    connections.set(deviceId, socket);
-
-    socket.on('message', async (raw: Buffer) => {
-      try {
+    let queue: Promise<unknown> = ready;
+    socket.on('message', (raw: Buffer) => {
+      queue = queue.then(async () => {
+        if (!(await ready)) return;
+        // Read again each time: the key may have been replaced, or the device's clock settings changed.
+        const device = await deviceService.getByApiKey(key);
+        if (!device) { socket.close(4003, 'Invalid API key'); return; }
         const msg = JSON.parse(raw.toString());
-
         if (msg.type === 'telemetry') {
-          const fields: Record<string, number | string | boolean> = {};
-          const src = msg.data ?? msg;
-          for (const [k, v] of Object.entries(src)) {
-            if (k !== 'type' && (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean')) {
-              fields[k] = v;
-            }
-          }
-          const ts = msg.timestamp ?? new Date().toISOString();
-          await telemetryService.ingest(deviceId, orgId, { deviceId, timestamp: ts, fields });
-          realtimeService.emitTelemetry(orgId, deviceId, fields, undefined, ts);
+          const { type: _type, data, ...rest } = msg;
+          await ingestFromDevice(device, { ...(data ?? rest), timestamp: msg.timestamp ?? data?.timestamp });
         } else if (msg.type === 'ack') {
-          const { commandService } = await import('./command.service.js');
-          const status = msg.status ?? 'executed';
-          await commandService.acknowledge(msg.commandId, deviceId, status, msg.response, msg.errorMessage);
+          await commandService.acknowledge(msg.commandId, String(device._id), ackStatus(msg.status), msg.response, msg.errorMessage);
         }
-      } catch { /* ignore malformed frames */ }
+      }).catch(() => { /* ignore malformed frames */ });
     });
 
-    socket.on('close', () => connections.delete(deviceId));
-    socket.on('error', () => connections.delete(deviceId));
+    const forget = () => { if (deviceId && connections.get(deviceId) === socket) connections.delete(deviceId); };
+    socket.on('close', forget);
+    socket.on('error', forget);
   });
 
-  // Push commands to connected devices
-  commandBus.on('command.created', async ({ deviceId, command }: any) => {
+  commandBus.on('command.created', ({ deviceId, command }: any) => {
     const ws = connections.get(deviceId);
     if (!ws || ws.readyState !== 1 /* OPEN */) return;
-
-    ws.send(JSON.stringify({
-      type: 'command',
-      commandId: String(command._id),
-      name: command.name,
-      payload: command.payload ?? {},
-    }));
-
-    await Command.findByIdAndUpdate(command._id, { $set: { status: 'sent', sentAt: new Date() } });
+    commandService.markSent(command._id).then(ok => { if (ok) sendCommand(ws, command); }).catch(err => console.error('[ws]', err.message));
   });
+
+  commandBus.on('device.revoked', (deviceId: string) => connections.get(deviceId)?.close(4003, 'Device key replaced'));
 }
