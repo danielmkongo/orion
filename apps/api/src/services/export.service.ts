@@ -4,7 +4,7 @@ import { Device } from '../models/Device.js';
 import { Telemetry } from '../models/Telemetry.js';
 import { toReal, toStored, tzOffsetMs } from '../lib/device-time.js';
 import { clampInt, isFieldKey, isObjectId } from '../lib/input.js';
-import { normaliseRange, telemetryService } from './telemetry.service.js';
+import { MAX_FIELDS, normaliseRange, telemetryService } from './telemetry.service.js';
 
 type Cell = number | string | null;
 
@@ -94,7 +94,7 @@ export async function exportDevice(orgId: string, deviceId: string, opts: { from
     { $match: { $expr: { $or: [{ $isNumber: '$kv.v' }, { $eq: [{ $type: '$kv.v' }, 'bool'] }] } } },
     { $group: { _id: null, keys: { $addToSet: '$kv.k' } } },
   ]);
-  const keys = inOrder((sample?.keys ?? []).filter(isFieldKey)).filter(k => !isPosition(k)).slice(0, 12);
+  const keys = inOrder((sample?.keys ?? []).filter(isFieldKey)).filter(k => !isPosition(k)).slice(0, MAX_FIELDS);
   const s = await telemetryService.timeseries(deviceId, orgId, keys, { from, to, points: 2000 });
   if (!s) return out;
   out.bucketMs = s.bucketMs;

@@ -107,6 +107,38 @@
     return { body: out, X, Y };
   }
 
+  /** Every measurement of a device on one graph. Real values share one axis; `share` draws each as a percentage of its own range. */
+  function chartAll(d, fds, w, hh, win, share) {
+    const { from, to } = win, a = Math.max(0, at(d.t, from)), b = Math.min(d.t.length - 1, at(d.t, to) + 1);
+    const X = t => PAD + ((t - from) / (to - from)) * (w - PAD - 8);
+    const ends = fds.map(fd => { let lo = Infinity, hi = -Infinity; for (let i = a; i <= b; i++) if (fd.v[i] != null && d.t[i] >= from && d.t[i] <= to) { lo = Math.min(lo, fd.lo[i]); hi = Math.max(hi, fd.hi[i]); } return { lo, hi }; });
+    let L = share ? 0 : Math.min(...ends.map(e => e.lo)), H = share ? 100 : Math.max(...ends.map(e => e.hi));
+    if (!isFinite(L) || !isFinite(H)) return { body: `<text x="${PAD}" y="${hh / 2}">No readings in this window</text>`, X };
+    const pad = share ? 3 : (H - L) * 0.06 || Math.abs(H) * 0.05 || 1; L = !share && L >= 0 && L - pad < 0 ? 0 : L - pad; H += pad;
+    const y = v => 6 + (1 - (v - L) / (H - L)) * (hh - 28);
+    const Y = fds.map((fd, i) => v => y(share ? (ends[i].hi > ends[i].lo ? ((v - ends[i].lo) / (ends[i].hi - ends[i].lo)) * 100 : 50) : v));
+    let out = '', end = 0;
+    for (const v of valueTicks(L, H, 6)) if (!share || (v >= 0 && v <= 100)) out += `<line x1="${PAD}" x2="${w - 8}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${PAD - 7}" y="${y(v) + 4}" text-anchor="end">${share ? `${v}%` : value(v, H - L)}</text>`;
+    for (const [t, name] of timeTicks(from, to, w / 78)) { const x = X(t); if (x - end < 44 || x > w - 26) continue; end = x; out += `<text x="${x}" y="${hh - 4}" text-anchor="middle">${esc(name)}</text>`; }
+    for (const [x, z] of d.gaps) if (z > from && x < to) out += `<rect x="${X(Math.max(x, from))}" y="6" width="${Math.max(1, X(Math.min(z, to)) - X(Math.max(x, from)))}" height="${hh - 28}" fill="var(--soft)"/>`;
+    fds.forEach((fd, n) => {
+      const cols = new Map();
+      for (let i = a; i <= b; i++) { if (fd.v[i] == null) continue; const x = Math.round(X(d.t[i])), c = cols.get(x); if (c) { c.s += fd.v[i]; c.n++; c.t2 = d.t[i]; } else cols.set(x, { x, s: fd.v[i], n: 1, t: d.t[i], t2: d.t[i] }); }
+      let path = '', dots = '', open = 0, before = null;
+      for (const p of cols.values()) {
+        const go = before && p.t - before.t2 <= d.quiet, py = Y[n](p.s / p.n).toFixed(1);
+        if (!go && before && open === 1) dots += `<circle cx="${before.x}" cy="${before.y}" r="2.5" fill="${fd.ink}"/>`;
+        path += `${go ? 'L' : 'M'}${p.x} ${py}`; open = go ? open + 1 : 1; before = { x: p.x, y: py, t2: p.t2 };
+      }
+      if (before && open === 1) dots += `<circle cx="${before.x}" cy="${before.y}" r="2.5" fill="${fd.ink}"/>`;
+      const dash = fd.dash;
+      // Off-window points are drawn for continuity, so the line is cut at the edges of the plot.
+      out += `<g data-i="${n}" class="one"><path d="${path}" fill="none" stroke="${fd.ink}" stroke-width="2" stroke-linejoin="round"${dash ? ` stroke-dasharray="${dash}"` : ''}/>${dots}</g>`;
+    });
+    for (const al of d.alerts) if (al.t >= from && al.t <= to) out += `<path d="M${X(al.t)} 6v${hh - 28}" stroke="var(--${al.severity === 'info' || al.severity === 'warning' ? 'warn' : 'bad'})" stroke-dasharray="2 3"><title>${esc(al.title)}, ${esc(moment(al.t))}</title></path>`;
+    return { body: out, X, Ys: Y };
+  }
+
   /* ── where it went: drawn from the positions alone, so it needs no map service ── */
   function trackPicture(d) {
     const lat0 = d.track[0][1] * Math.PI / 180, P = d.track.map(p => [p[2] * Math.cos(lat0) * 111320, -p[1] * 110574]);
@@ -182,25 +214,23 @@
     })));
   }
 
-  /* ── which measurements move together (Pearson, on readings that arrived together) ── */
-  function relations(d) {
-    const F = d.fields.filter(x => !ANGLE.test(x.key) && x.spread && x.n > 20).slice(0, 12), out = [];
-    for (let a = 0; a < F.length; a++) for (let b = a + 1; b < F.length; b++) {
-      let n = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
-      for (let i = 0; i < d.t.length; i++) { const x = F[a].v[i], y = F[b].v[i]; if (x == null || y == null) continue; const u = x - F[a].avg, v = y - F[b].avg; n++; sx += u; sy += v; xx += u * u; yy += v * v; xy += u * v; }
-      const r = (n * xy - sx * sy) / Math.sqrt((n * xx - sx * sx) * (n * yy - sy * sy));
-      if (n > 20 && Math.abs(r) >= 0.5) out.push({ a: F[a], b: F[b], r });
-    }
-    return out.sort((p, q) => Math.abs(q.r) - Math.abs(p.r)).slice(0, 2);
-  }
-  function scatter(d, { a, b, r }) {
-    const W = 520, H = 300, ax = a.lo[a.min], bx = b.lo[b.min], X = v => 52 + ((v - ax) / a.spread) * (W - 72), Y = v => 10 + (1 - (v - bx) / b.spread) * (H - 56), step = Math.max(1, Math.floor(d.t.length / 900));
+  /* ── which measurements move together: Orion worked the links out when it made the report ── */
+  function scatter(d, a, b) {
+    const W = 520, H = 300, ax = a.lo[a.min], bx = b.lo[b.min], X = v => 52 + ((v - ax) / a.spread) * (W - 72), Y = v => 10 + (1 - (v - bx) / b.spread) * (H - 56);
+    const both = []; for (let i = 0; i < d.t.length; i++) if (a.v[i] != null && b.v[i] != null) both.push(i);
     let out = '';
     for (const v of valueTicks(bx, bx + b.spread, 4)) out += `<line x1="52" x2="${W - 20}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="46" y="${Y(v) + 4}" text-anchor="end">${value(v, b.spread)}</text>`;
     for (const v of valueTicks(ax, ax + a.spread, 5)) out += `<text x="${X(v)}" y="${H - 28}" text-anchor="middle">${value(v, a.spread)}</text>`;
-    for (let i = 0; i < d.t.length; i += step) if (a.v[i] != null && b.v[i] != null) out += `<circle cx="${X(a.v[i]).toFixed(1)}" cy="${Y(b.v[i]).toFixed(1)}" r="2.4" fill="${b.ink}" fill-opacity=".35"/>`;
+    for (let k = 0, step = Math.max(1, Math.floor(both.length / 900)); k < both.length; k += step) out += `<circle cx="${X(a.v[both[k]]).toFixed(1)}" cy="${Y(b.v[both[k]]).toFixed(1)}" r="2.4" fill="${b.ink}" fill-opacity=".35"/>`;
     const s = svg(W, H, `${out}<text x="${W - 20}" y="${H - 6}" text-anchor="end">${esc(a.label)}${a.unit ? ` (${esc(a.unit)})` : ''} →</text><text x="52" y="${H - 6}">↑ ${esc(b.label)}${b.unit ? ` (${esc(b.unit)})` : ''}</text>`); s.removeAttribute('height');
-    return h('div', {}, h('h3', { text: `${a.label} and ${b.label}` }), h('p', { class: 'dim', text: `They ${r > 0 ? 'rise and fall together' : 'move in opposite directions'} (correlation ${r.toFixed(2)}). That does not show that one causes the other.` }), s);
+    return s;
+  }
+  function links(d) {
+    return h('div', { class: 'links' }, h('h3', { text: 'What moves together' }), h('p', { class: 'dim', text: d.links.note }),
+      d.links.cards.length > 0 && h('div', { class: 'pair' }, d.links.cards.map(c => {
+        const a = d.fields.find(x => x.key === c.a), b = d.fields.find(x => x.key === c.b);
+        return h('div', {}, c.tag && h('small', { class: 'tag', text: c.tag }), h('h3', { text: c.title }), h('p', { class: 'dim', text: c.text }), c.plot && a?.spread > 0 && b?.spread > 0 && scatter(d, a, b));
+      })));
   }
 
   /* ── moments worth a look, worked out from the readings ── */
@@ -251,7 +281,18 @@
     if (!d.t.length) { sec.append(h('p', { class: 'dim', text: 'This device sent nothing in this period.' })); return; }
     const stage = h('div', { class: 'stage' });
     if (d.fields.length) { stage.append(transport(d, stage)); sec.append(h('p', { class: 'hint dim', text: 'Press Play to watch the period unfold. Drag across a graph to zoom in.' }), stage); }
-    for (const fd of d.fields) {
+    const share = R.graphs === 'normalized';
+    if (share || R.graphs === 'overlaid') {
+      if (d.fields.length) {
+        const plot = h('div', { class: 'plot', role: 'img', 'aria-label': `${d.fields.map(x => x.label).join(', ')} on one graph` });
+        const lane = { d, all: d.fields, share, plot, front: -1 };
+        lane.nows = d.fields.map(() => h('b', { class: 'num' }));
+        lane.keys = d.fields.map((fd, i) => h('li', { title: `${value(fd.lo[fd.min], fd.spread)} to ${value(fd.hi[fd.max], fd.spread)} ${fd.unit}`, onpointerenter: () => bring(lane, i), onpointerleave: () => bring(lane, -1) },
+          swatch(d.fields, i), h('span', { text: fd.label }), lane.nows[i]));
+        stage.append(h('div', { class: 'lane all' }, h('div', {}, h('ul', {}, lane.keys), h('p', { class: 'before dim', text: share ? 'Each line runs from its own lowest (0%) to its own highest (100%).' : 'All lines share one scale.' })), plot));
+        lanes.push(lane); pointer(lane);
+      }
+    } else for (const fd of d.fields) {
       const now = h('div', { class: 'now' }), plot = h('div', { class: 'plot', role: 'img', 'aria-label': `${fd.label}: lowest ${value(fd.lo[fd.min], fd.spread)}, average ${value(fd.avg, fd.spread)}, highest ${value(fd.hi[fd.max], fd.spread)} ${fd.unit}` });
       stage.append(h('div', { class: 'lane' }, h('div', {}, h('div', { class: 'name' }, h('i', { style: `background:${fd.ink}` }), fd.label), now,
         !ANGLE.test(fd.key) && h('dl', {}, h('dt', { text: 'Low' }), h('dd', { text: value(fd.lo[fd.min], fd.spread) }), h('dt', { text: 'Average' }), h('dd', { text: value(fd.avg, fd.spread) }), h('dt', { text: 'High' }), h('dd', { text: value(fd.hi[fd.max], fd.spread) })), before(d, fd)), plot));
@@ -272,12 +313,26 @@
       box.append(h('h3', {}, 'Hour by hour', h('span', { class: 'paper-only' }), pick), h('p', { class: 'dim', text: 'Stronger colour means a higher average. Empty hours had no readings.' }), hold);
       label(); pair.append(box);
     }
-    if (show.together) relations(d).forEach(x => pair.append(scatter(d, x)));
     if (pair.children.length) sec.append(pair);
+    if (d.links) sec.append(links(d));
     if (show.readings) sec.append(table(d));
   });
-  main.append(h('footer', {}, h('p', { text: `Made with Orion by Vortan on ${exact(R.created)}. Times are in ${R.tz}. ${devices.some(d => d.bucketMs) ? 'Long periods are grouped; every group keeps its lowest and highest reading.' : `All ${total.toLocaleString('en-GB')} readings are inside this file.`} It works without an internet connection and sends nothing anywhere.` })));
+  const grouped = devices.some(d => d.bucketMs);
+  // The file holds the readings; a printed page or PDF only shows what was drawn from them, so each says its own truth.
+  main.append(h('footer', {}, h('p', {}, `Made with Orion by Vortan on ${exact(R.created)}. Times are in ${R.tz}. `,
+    h('span', { class: 'screen', text: `${grouped ? 'Long periods are grouped; every group keeps its lowest and highest reading.' : `All ${total.toLocaleString('en-GB')} readings are inside this file.`} It works without an internet connection and sends nothing anywhere.` }),
+    h('span', { class: 'paper-only', text: `The graphs are drawn from ${total.toLocaleString('en-GB')} readings${grouped ? ', grouped to fit, with every low and high kept' : ''}. Single readings are not listed here; the CSV export in Orion has every one.` }))));
 
+  function swatch(fds, i) {
+    const dash = fds[i].dash, s = svg(22, 8, `<path d="M0 4h22" stroke="${fds[i].ink}" stroke-width="3"${dash ? ` stroke-dasharray="${dash}"` : ''}/>`);
+    s.setAttribute('width', 22); return s;
+  }
+  /** One line forward, the others faded, so it can be followed through the crowd. */
+  function bring(l, i) {
+    if (l.front === i) return; l.front = i;
+    l.plot.querySelectorAll('.one').forEach(g => { g.style.opacity = i < 0 || +g.dataset.i === i ? 1 : 0.15; });
+    l.keys.forEach((k, n) => k.classList.toggle('on', n === i));
+  }
   function before(d, fd) {
     const p = d.prev?.[fd.key]; if (!show.compare || !p || p.length < 6 || ANGLE.test(fd.key)) return null;
     const avg = p.reduce((s, x) => s + x[1], 0) / p.length, diff = fd.avg - avg;
@@ -349,6 +404,18 @@
       p.needle.style.left = `${((head - R.from) / (R.to - R.from)) * 100}%`;
     }
     for (const l of lanes) {
+      if (l.all) {
+        const inside = head >= view.from && head <= view.to; if (l.cross) l.cross.style.display = inside ? '' : 'none';
+        const x = l.X?.(head); if (l.cross && inside) l.cross.firstChild.setAttribute('d', `M${x} 6V${l.H - 22}`);
+        l.at = l.all.map((fd, n) => {
+          let i = at(l.d.t, head); while (i > 0 && fd.v[i] == null) i--;
+          const old = i < 0 || fd.v[i] == null || head - l.d.t[i] > l.d.quiet, dot = l.cross?.children[n + 1], y = old || !l.Ys ? null : l.Ys[n](fd.v[i]);
+          l.nows[n].replaceChildren(old ? '–' : value(fd.v[i], fd.spread), h('small', { text: old ? '' : ` ${fd.unit}` }));
+          if (dot) { dot.style.display = y == null ? 'none' : ''; if (y != null) { dot.setAttribute('cx', x); dot.setAttribute('cy', y); } }
+          return y;
+        });
+        continue;
+      }
       let i = at(l.d.t, head); while (i > 0 && l.fd.v[i] == null) i--;
       const old = i < 0 || head - l.d.t[i] > l.d.quiet, v = i < 0 ? null : l.fd.v[i];
       l.now.replaceChildren(old ? '–' : value(v, l.fd.spread), h('small', { text: old ? ' silent' : ` ${l.fd.unit}` }));
@@ -387,10 +454,13 @@
     const tAt = e => { const r = l.plot.getBoundingClientRect(); return view.from + Math.max(0, Math.min(1, (e.clientX - r.left - PAD) / (r.width - PAD - 8))) * (view.to - view.from); };
     l.plot.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button) return; stop(); start = { x: e.clientX, t: tAt(e) }; seek(start.t); if (e.pointerType === 'mouse') l.plot.setPointerCapture(e.pointerId); });
     l.plot.addEventListener('pointermove', e => {
-      if (playing) return; seek(tAt(e)); if (!start || e.pointerType !== 'mouse') return;
+      if (playing) return; seek(tAt(e));
+      if (l.at && !start) { const y = e.clientY - l.plot.getBoundingClientRect().top; let best = 16, hit = -1; l.at.forEach((v, i) => { if (v != null && Math.abs(v - y) < best) { best = Math.abs(v - y); hit = i; } }); bring(l, hit); }
+      if (!start || e.pointerType !== 'mouse') return;
       const r = l.plot.getBoundingClientRect(); band.hidden = Math.abs(e.clientX - start.x) < 6; band.style.left = `${Math.min(e.clientX, start.x) - r.left}px`; band.style.width = `${Math.abs(e.clientX - start.x)}px`;
     });
     l.plot.addEventListener('pointerup', e => { const s = start; start = null; band.hidden = true; if (s && e.pointerType === 'mouse' && Math.abs(e.clientX - s.x) > 8) { const t = tAt(e); zoom(Math.min(s.t, t), Math.max(s.t, t), l); } });
+    if (l.all) l.plot.addEventListener('pointerleave', () => bring(l, -1));
     l.plot.addEventListener('pointercancel', () => { start = null; band.hidden = true; });
     l.plot.addEventListener('dblclick', () => zoom(R.from, R.to));
     // The way back sits on the graph that was zoomed. It keeps its presses to itself, or the graph would start a new selection.
@@ -398,8 +468,17 @@
     for (const k of ['pointerdown', 'pointermove', 'pointerup', 'dblclick']) l.out.addEventListener(k, e => e.stopPropagation());
     l.band = band;
   }
+  const tall = n => Math.min(560, Math.max(320, 60 + n * 27)); // as tall as its list of names
+  let clips = 0;
+  const clipped = (body, w, hh) => { const id = `c${++clips}`; return `<clipPath id="${id}"><rect x="${PAD}" y="0" width="${w - PAD - 8}" height="${hh - 20}"/></clipPath>${body.replace(/class="one"/g, `class="one" clip-path="url(#${id})"`)}`; };
   function draw(width) {
     for (const l of lanes) {
+      if (l.all) {
+        const w = Math.max(240, Math.round(width || l.plot.clientWidth)), H = tall(l.all.length), c = chartAll(l.d, l.all, w, H, view, l.share);
+        const s = svg(w, H, `${clipped(c.body, w, H)}<g class="cross"><path stroke="var(--hot)" stroke-width="1.3"/>${l.all.map(fd => `<circle r="4" fill="${fd.ink}" stroke="var(--paper)" stroke-width="1.5"/>`).join('')}</g>`);
+        Object.assign(l, { X: c.X, Ys: c.Ys, H, cross: s.querySelector('.cross'), front: -1 });
+        l.plot.replaceChildren(s, l.band, l.out); continue;
+      }
       const w = Math.max(240, Math.round(width || l.plot.clientWidth)), H = 150, c = chart(l.d, l.fd, w, H, view);
       const s = svg(w, H, `${c.body}<g class="cross"><path stroke="var(--hot)" stroke-width="1.3"/><circle r="4.500" fill="${l.fd.ink}" stroke="var(--paper)" stroke-width="2"/></g>`);
       Object.assign(l, { X: c.X, Y: c.Y, H, cross: s.querySelector('.cross') });
@@ -413,12 +492,20 @@
     const css = getComputedStyle(root), was = root.classList.contains('dark'); root.classList.toggle('dark', dark);
     const inks = {}; for (const k of ['paper', 'ink', 'dim', 'line', 'soft', 'hot', 'bad', 'warn', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8']) inks[k] = css.getPropertyValue(`--${k}`).trim();
     root.classList.toggle('dark', was);
-    const W = 1200, some = lanes.slice(0, 5), LH = 190, words = (story?.headline || R.headline).split(' '), rows = [''];
+    const W = 1200, many = lanes.some(l => l.all), some = lanes.slice(0, many ? 3 : 5), words = (story?.headline || R.headline).split(' '), rows = [''];
     for (const w of words) { if ((rows[rows.length - 1] + w).length > 46) rows.push(''); rows[rows.length - 1] += `${w} `; }
-    const y0 = 120 + rows.length * 56, H = y0 + some.length * LH + 70;
+    const rowsOf = l => Math.ceil(l.all.length / 4), size = l => (l.all ? 440 + rowsOf(l) * 26 + (devices.length > 1 ? 28 : 0) : 190);
+    const y0 = 120 + rows.length * 56, H = y0 + some.reduce((n, l) => n + size(l), 0) + 70; let down = y0;
     let out = `<rect width="${W}" height="${H}" fill="var(--paper)"/><text x="60" y="66" style="font-size:19px">${esc(R.title)}, ${esc(moment(view.from))} to ${esc(moment(view.to))}</text>`;
     rows.forEach((r, i) => { out += `<text x="58" y="${126 + i * 56}" style="font:400 54px 'Instrument Serif',Georgia,serif;fill:var(--ink);letter-spacing:-1px">${esc(r.trim())}</text>`; });
-    some.forEach((l, i) => { const y = y0 + i * LH;
+    some.forEach(l => { const y = down, LH = 190; down += size(l);
+      if (l.all) {
+        const top = y + (devices.length > 1 ? 28 : 0);
+        out += `<line x1="60" x2="1140" y1="${y - 8}" y2="${y - 8}" stroke="var(--line)"/>${devices.length > 1 ? `<text x="60" y="${y + 18}" style="font-size:17px;font-weight:600;fill:var(--ink)">${esc(l.d.device.name)}</text>` : ''}`;
+        l.all.forEach((fd, n) => { const x = 60 + (n % 4) * 272, ty = top + 20 + Math.floor(n / 4) * 26, dash = fd.dash, name = fd.label.length > 26 ? `${fd.label.slice(0, 25)}…` : fd.label;
+          out += `<path d="M${x} ${ty - 5}h22" stroke="${fd.ink}" stroke-width="3.5"${dash ? ` stroke-dasharray="${dash}"` : ''}/><text x="${x + 30}" y="${ty}" style="font-size:15px;fill:var(--ink)">${esc(name)}</text>`; });
+        out += `<g transform="translate(60 ${top + rowsOf(l) * 26 + 10})">${clipped(chartAll(l.d, l.all, 1080, 390, view, l.share).body, 1080, 390)}</g>`; return;
+      }
       out += `<line x1="60" x2="1140" y1="${y - 8}" y2="${y - 8}" stroke="var(--line)"/><rect x="60" y="${y + 13}" width="14" height="4" fill="${l.fd.ink}"/><text x="82" y="${y + 20}" style="font-size:16px;font-weight:600;fill:var(--ink)">${esc(l.fd.label)}</text>
         <text x="60" y="${y + 68}" style="font:400 44px 'Instrument Serif',Georgia,serif;fill:var(--ink)">${value(l.fd.avg, l.fd.spread)} <tspan style="font:15px Geist,'Segoe UI',sans-serif;fill:var(--dim)">${esc(l.fd.unit)} average</tspan></text>
         <text x="60" y="${y + 98}" style="font-size:15px">${value(l.fd.lo[l.fd.min], l.fd.spread)} to ${value(l.fd.hi[l.fd.max], l.fd.spread)}</text>${devices.length > 1 ? `<text x="60" y="${y + 122}" style="font-size:15px">${esc(l.d.device.name)}</text>` : ''}

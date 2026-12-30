@@ -52,6 +52,8 @@ const BUCKETS_MS = [
 ].map(s => s * 1000);
 
 const MAX_RANGE_MS = 400 * 86_400_000;
+/** Parameters one chart or report may carry. */
+export const MAX_FIELDS = 40;
 /** Tolerance for device clocks that run slightly ahead of the server. */
 const FUTURE_SLACK_MS = 10 * 60_000;
 
@@ -148,7 +150,7 @@ export class TelemetryService {
     const device = await this.clock(deviceId, orgId);
     if (!device) return null;
 
-    const keys = [...new Set(fields.filter(isFieldKey))].slice(0, 12);
+    const keys = [...new Set(fields.filter(isFieldKey))].slice(0, MAX_FIELDS);
     const { from, to } = normaliseRange(opts.from, opts.to);
     const points = clampInt(opts.points, 500, 20, 2000);
     const isLive = Date.now() - to < 60_000;

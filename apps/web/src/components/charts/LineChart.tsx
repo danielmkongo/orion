@@ -3,6 +3,9 @@ import {
   formatDuration, formatMoment, formatTick, formatValue, nearest, niceTicks, splitGaps, timeTicks, wallToUtc,
   HOUR, type Point,
 } from './time';
+import { dashes, distinctColors, seriesColor } from './colors';
+
+export { seriesColor };
 
 export function useWidth(ref: RefObject<HTMLElement | null>): number {
   const [width, setWidth] = useState(0);
@@ -16,9 +19,6 @@ export function useWidth(ref: RefObject<HTMLElement | null>): number {
   }, [ref]);
   return width;
 }
-
-/** Series colours in a fixed, colour-blind-checked order; light and dark steps live in globals.css. */
-export const seriesColor = (i: number) => `var(--series-${(i % 8) + 1})`;
 
 export interface ChartSeries {
   name: string;
@@ -55,6 +55,21 @@ export interface LineChartProps {
   onHover?: (ts: number | null) => void;
   showXAxis?: boolean;
   label?: string;
+  /** Names written at the end of each line when there are several. */
+  names?: boolean;
+  /** Line to bring forward, by position. Without it the line under the pointer comes forward. */
+  focus?: number | null;
+}
+
+/** Spread labels so none overlap, moving each as little as possible while staying inside the plot. */
+export function spreadLabels(wanted: number[], gap: number, top: number, bottom: number): number[] {
+  const order = wanted.map((_, i) => i).sort((a, b) => wanted[a] - wanted[b]);
+  const at = [...wanted];
+  let floor = top;
+  for (const i of order) { at[i] = Math.max(at[i], floor); floor = at[i] + gap; }
+  let ceiling = bottom;
+  for (const i of [...order].reverse()) { at[i] = Math.min(at[i], ceiling); ceiling = at[i] - gap; }
+  return at;
 }
 
 /** Monotone cubic (Fritsch–Carlson): smooth, and never beyond the readings themselves. */
@@ -85,10 +100,11 @@ export function linePath(p: Array<{ x: number; y: number }>): string {
 }
 
 const PAD = { top: 14, right: 16, left: 52 };
+const LABEL_GAP = 16;
 
 export function LineChart({
   series, height = 260, showArea = false, normalize = false, theme, storedTz, displayTz, clockOffsetMin = 0,
-  from, to, bucketMs = 0, markers = [], onZoom, onReset, hoverTs, onHover, showXAxis = true, label,
+  from, to, bucketMs = 0, markers = [], onZoom, onReset, hoverTs, onHover, showXAxis = true, label, names = true, focus,
 }: LineChartProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const width = useWidth(wrap);
@@ -96,6 +112,7 @@ export function LineChart({
   const tz = displayTz || Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   const [ownHover, setOwnHover] = useState<number | null>(null);
+  const [pointerY, setPointerY] = useState<number | null>(null);
   const [drag, setDrag] = useState<{ start: number; end: number } | null>(null);
   const [ownZoom, setOwnZoom] = useState<{ from: number; to: number } | null>(null);
   const cursor = hoverTs !== undefined ? hoverTs : ownHover;
@@ -103,7 +120,7 @@ export function LineChart({
 
   useEffect(() => { setOwnZoom(null); }, [from, to]);
 
-  const lines = useMemo(() => series.map((s, i) => {
+  const lines = useMemo(() => { const colors = distinctColors(series.map((s, i) => s.color ?? seriesColor(i))), dash = dashes(colors); return series.map((s, i) => {
     const points: Point[] = [];
     for (const raw of s.data) {
       if (raw.value == null || !Number.isFinite(raw.value)) continue; // missing is not zero
@@ -112,8 +129,8 @@ export function LineChart({
       if (Number.isFinite(ts)) points.push({ ts, value: raw.value, min: raw.min, max: raw.max });
     }
     points.sort((a, b) => a.ts - b.ts);
-    return { name: s.name, unit: s.unit ?? '', color: s.color ?? seriesColor(i), points, previous: s.previous ?? [], ...splitGaps(points, bucketMs) };
-  }), [series, storedTz, clockOffsetMin, bucketMs]);
+    return { name: s.name, unit: s.unit ?? '', color: colors[i], dash: dash[i] || undefined, points, previous: s.previous ?? [], ...splitGaps(points, bucketMs) };
+  }); }, [series, storedTz, clockOffsetMin, bucketMs]);
 
   const times = lines.flatMap(l => (l.points.length ? [l.points[0].ts, l.points[l.points.length - 1].ts] : []));
   let x0 = ownZoom?.from ?? from ?? Math.min(...times);
@@ -141,8 +158,11 @@ export function LineChart({
   }
 
   const bottom = showXAxis ? 26 : 8;
-  const innerW = Math.max(0, width - PAD.left - PAD.right);
   const innerH = Math.max(0, height - PAD.top - bottom);
+  const named = names && lines.length > 1 && width >= 560 && lines.length * LABEL_GAP <= innerH;
+  const nameChars = Math.min(22, Math.max(...lines.map(l => l.name.length)));
+  const padRight = named ? Math.round(nameChars * 6.8 + 30) : PAD.right;
+  const innerW = Math.max(0, width - PAD.left - padRight);
   const x = (ts: number) => PAD.left + ((ts - x0) / (x1 - x0)) * innerW;
   const yOf = (i: number) => (v: number) => {
     const value = normalize ? ((v - extent[i].lo) / (extent[i].hi - extent[i].lo || 1)) * 100 : v;
@@ -183,6 +203,20 @@ export function LineChart({
       range: extent[i].hi - extent[i].lo,
     };
   });
+  // The line nearest the pointer comes forward, so it can be followed through the others.
+  let front: number | null = lines.length > 1 && focus != null ? focus : null;
+  if (front == null && lines.length > 1 && pointerY != null && !drag) {
+    let best = 18;
+    readings.forEach((r, i) => { const d = Math.abs(r.y - pointerY); if (r.point && d < best) { best = d; front = i; } });
+  }
+  const fade = (i: number) => (front == null || front === i ? 1 : 0.18);
+  const inOrder = readings.map((r, i) => ({ ...r, i })).filter(r => r.point).sort((a, b) => a.y - b.y); // same order as on the plot
+  const ends = !named ? [] : visible.map((points, i) => {
+    const p = points[points.length - 1];
+    return p ? { i, x: x(p.ts), y: yOf(i)(p.value) } : null;
+  }).filter((e): e is { i: number; x: number; y: number } => !!e);
+  const endY = spreadLabels(ends.map(e => e.y), LABEL_GAP, PAD.top + 4, PAD.top + innerH - 4);
+
   const snapped = readings.find(r => r.point)?.point?.ts ?? cursor;
   const gap = cursor == null ? null : lines[0]?.gaps.find(g => cursor > g.from && cursor < g.to);
   const markerHere = cursor == null ? [] : markers.filter(m => Math.abs(m.ts - cursor) <= (x1 - x0) / 80);
@@ -211,6 +245,7 @@ export function LineChart({
   const move = (e: PointerEvent) => {
     const t = toTime(e);
     setCursor(t);
+    setPointerY(e.clientY - wrap.current!.getBoundingClientRect().top);
     if (drag) setDrag({ ...drag, end: t });
   };
   const up = () => {
@@ -242,7 +277,7 @@ export function LineChart({
           width={width} height={height} tabIndex={0} role="img" aria-label={summary}
           style={{ display: 'block', touchAction: 'pan-y', cursor: drag ? 'ew-resize' : 'crosshair', userSelect: 'none' }}
           onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}
-          onPointerLeave={() => { if (!drag) setCursor(null); }}
+          onPointerLeave={() => { setPointerY(null); if (!drag) setCursor(null); }}
           onDoubleClick={reset} onKeyDown={keys} onBlur={() => setCursor(null)}
         >
           <defs><clipPath id={clip}><rect x={PAD.left} y={PAD.top - 6} width={innerW} height={innerH + 12} /></clipPath></defs>
@@ -266,11 +301,12 @@ export function LineChart({
               <rect key={g.from} x={x(g.from)} width={Math.max(0, x(g.to) - x(g.from))} y={PAD.top} height={innerH} className="chart-gap" />
             ))}
             {paths.map((p, i) => (
-              <g key={lines[i].name + i} style={{ color: lines[i].color }}>
+              <g key={lines[i].name + i} className="chart-line" style={{ color: lines[i].color, opacity: fade(i) }}>
                 {p.areas.map((d, k) => <path key={`a${k}`} d={d} fill="currentColor" opacity={0.1} />)}
-                {p.bands.map((d, k) => <path key={`b${k}`} d={d} fill="currentColor" opacity={0.18} />)}
+                {/* Bands of several lines would cover each other, so only the one in front shows its own. */}
+                {(lines.length === 1 || front === i) && p.bands.map((d, k) => <path key={`b${k}`} d={d} fill="currentColor" opacity={0.18} />)}
                 {p.previous.map((d, k) => <path key={`p${k}`} d={d} fill="none" stroke="currentColor" strokeWidth={1.5} strokeDasharray="2 4" opacity={0.6} />)}
-                {p.lines.map((d, k) => <path key={k} d={d} fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />)}
+                {p.lines.map((d, k) => <path key={k} d={d} fill="none" stroke="currentColor" strokeWidth={front === i ? 3 : 2} strokeDasharray={lines[i].dash} strokeLinejoin="round" strokeLinecap="round" />)}
                 {p.dots.map((d, k) => <circle key={`d${k}`} cx={d.x} cy={d.y} r={3} fill="currentColor" />)}
               </g>
             ))}
@@ -283,11 +319,22 @@ export function LineChart({
             {drag && <rect x={Math.min(x(drag.start), x(drag.end))} width={Math.abs(x(drag.end) - x(drag.start))} y={PAD.top} height={innerH} className="chart-brush" />}
           </g>
 
+          {ends.map((e, n) => (
+            <g key={e.i} className="chart-line" style={{ opacity: fade(e.i) }} pointerEvents="none">
+              <path d={`M${e.x.toFixed(1)},${e.y.toFixed(1)}L${PAD.left + innerW + 6},${endY[n].toFixed(1)}h8`} fill="none" stroke={lines[e.i].color} strokeWidth={1.5}
+                strokeDasharray={PAD.left + innerW - e.x > 24 ? '1 4' : undefined} />
+              <circle cx={PAD.left + innerW + 16} cy={endY[n]} r={3.5} fill={lines[e.i].color} />
+              <text x={PAD.left + innerW + 24} y={endY[n]} dy="0.34em" className={`chart-name ${front === e.i ? 'is-front' : ''}`}>
+                {lines[e.i].name.length > nameChars ? `${lines[e.i].name.slice(0, nameChars - 1)}…` : lines[e.i].name}
+              </text>
+            </g>
+          ))}
+
           {cursor != null && !drag && (
             <g pointerEvents="none">
               <line x1={cursorX} x2={cursorX} y1={PAD.top} y2={PAD.top + innerH} className="chart-cross" />
               {readings.map((r, i) => r.point && (
-                <circle key={i} cx={x(r.point.ts)} cy={r.y} r={4.5} fill={r.color} stroke="hsl(var(--surface))" strokeWidth={2} />
+                <circle key={i} cx={x(r.point.ts)} cy={r.y} r={4.5} fill={r.color} stroke="hsl(var(--surface))" strokeWidth={2} opacity={fade(i)} />
               ))}
             </g>
           )}
@@ -301,12 +348,12 @@ export function LineChart({
       {cursor != null && !drag && width > 0 && (readings.some(r => r.point) || gap || markerHere.length > 0) && (
         <div className="chart-tip" role="status" style={tipLeft ? { right: width - cursorX + 14 } : { left: cursorX + 14 }}>
           <div className="chart-tip-time">{formatMoment(snapped!, tz, x1 - x0 < 6 * HOUR)}</div>
-          {readings.map((r, i) => r.point && (
-            <div key={i} className="chart-tip-row">
+          {inOrder.map(r => r.point && (
+            <div key={r.i} className={`chart-tip-row ${front === r.i ? 'is-front' : ''}`}>
               <span className="chart-key" style={{ background: r.color }} />
               <b>{formatValue(r.point.value, r.range)}{r.unit && <small> {r.unit}</small>}</b>
               <span>{r.name}</span>
-              {r.point.max != null && r.point.max !== r.point.min && (
+              {(lines.length < 3 || front === r.i) && r.point.max != null && r.point.max !== r.point.min && (
                 <em>{formatValue(r.point.min, r.range)} to {formatValue(r.point.max, r.range)}</em>
               )}
               {r.before != null && <em>was {formatValue(r.before, r.range)} one period earlier</em>}

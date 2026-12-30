@@ -8,7 +8,8 @@ import { useSocket } from '@/hooks/useSocket';
 import { useFmtTs } from '@/lib/use-fmt-ts';
 import { reportLink } from '@/lib/report-link';
 import { answers } from './answers';
-import { LineChart, seriesColor, type ChartMarker, type ChartSeries } from './LineChart';
+import { fieldColors } from './colors';
+import { LineChart, type ChartMarker, type ChartSeries } from './LineChart';
 import {
   RANGES, findAnomalies, formatDuration, formatMoment, formatValue, fromInput, preset, rangeSpan, refreshEvery,
   resolveRange, splitGaps, toInput, DAY, MINUTE, type Point, type TimeRange,
@@ -75,6 +76,7 @@ export function RangePicker({ value, onChange, ids, tz }: { value: TimeRange; on
   const shown = draft ?? { from: toInput(bounds.from, tz), to: toInput(bounds.to, tz) };
   const a = fromInput(shown.from, tz), b = fromInput(shown.to, tz);
   const problem = !(Number.isFinite(a) && Number.isFinite(b)) ? 'Choose both dates' : a >= b ? 'The start must be before the end' : '';
+  const apply = () => { if (!problem) { onChange({ id: 'custom', from: a, to: b }); setDraft(null); } };
 
   return (
     <div className="range-picker">
@@ -87,12 +89,13 @@ export function RangePicker({ value, onChange, ids, tz }: { value: TimeRange; on
           onClick={() => setDraft(draft ? null : { from: toInput(bounds.from, tz), to: toInput(bounds.to, tz) })}>Dates</button>
       </div>
       {draft && (
-        <form className="range-dates" onSubmit={e => { e.preventDefault(); if (!problem) { onChange({ id: 'custom', from: a, to: b }); setDraft(null); } }}>
+        // Not a <form>: Reports holds this picker inside its own form, and a form within a form reloads the page.
+        <div className="range-dates" role="group" aria-label="Choose dates" onKeyDown={e => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') { e.preventDefault(); apply(); } }}>
           <input type="datetime-local" className="input" aria-label="From" value={shown.from} onChange={e => setDraft({ ...shown, from: e.target.value })} />
           <span className="faint">to</span>
           <input type="datetime-local" className="input" aria-label="To" value={shown.to} onChange={e => setDraft({ ...shown, to: e.target.value })} />
-          <button className="btn btn-sm btn-primary" disabled={!!problem} title={problem}>Show</button>
-        </form>
+          <button type="button" className="btn btn-sm btn-primary" disabled={!!problem} title={problem} onClick={apply}>Show</button>
+        </div>
       )}
     </div>
   );
@@ -125,7 +128,7 @@ export function describeSeries(field: FieldInfo, points: Point[], bucketMs: numb
   return parts.join(' ');
 }
 
-type Layout = 'overlay' | 'lanes' | 'indexed';
+type Layout = 'overlay' | 'lanes';
 
 export function TelemetryExplorer({
   deviceId, deviceName = 'device', fields, selected, range, onRangeChange, ranges, height = 300, showArea = false, compact = false, extra,
@@ -151,12 +154,17 @@ export function TelemetryExplorer({
   const [compare, setCompare] = useState(false);
   const [unusual, setUnusual] = useState(false);
   const [table, setTable] = useState(false);
-  const [layoutChoice, setLayout] = useState<Layout | null>(null);
+  const [layoutChoice, setLayout] = useState<Layout>('overlay');
+  const [normalizeChoice, setNormalize] = useState(false);
+  const [pinned, setPinned] = useState<string | null>(null); // the parameter kept in front
+  const [pointed, setPointed] = useState<string | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [asked, setAsked] = useState<string | null>(null);
 
-  const drawn = useMemo(() => selected.map(k => fields.findIndex(f => f.key === k)).filter(i => i >= 0)
-    .map(i => ({ ...fields[i], color: fields[i].color ?? seriesColor(i) })), [fields, selected]);
+  const drawn = useMemo(() => {
+    const colors = fieldColors(fields, selected);
+    return selected.map(k => fields.find(f => f.key === k)).filter((f): f is FieldInfo => !!f).map(f => ({ ...f, color: colors[f.key] }));
+  }, [fields, selected]);
   const keys = drawn.map(f => f.key);
 
   const { data, previous, isPending, isPlaceholderData, isError, refetch } = useTimeseries(deviceId, keys, range, { compare: compare || compact });
@@ -168,9 +176,10 @@ export function TelemetryExplorer({
     staleTime: 60_000,
   });
 
-  // Different units cannot share an axis honestly, so they get one lane each.
-  const mixedUnits = new Set(drawn.map(f => f.unit)).size > 1;
-  const layout: Layout = drawn.length < 2 ? 'overlay' : layoutChoice && !(mixedUnits && layoutChoice === 'overlay') ? layoutChoice : mixedUnits ? 'lanes' : 'overlay';
+  const layout: Layout = drawn.length < 2 ? 'overlay' : layoutChoice;
+  const together = drawn.length > 1 && layout === 'overlay';
+  const normalize = together && normalizeChoice;
+  const inFront = drawn.findIndex(f => f.key === (pointed ?? pinned));
 
   const series = useMemo(() => {
     if (!data) return [];
@@ -215,6 +224,15 @@ export function TelemetryExplorer({
   const back = () => { const last = history.current.pop(); setBefore(null); if (last) onRangeChange(last); };
   const zoomOut = () => { if (before) { go(before); setBefore(null); } };
 
+  // On one real scale, a parameter that moves by 2 disappears next to one that moves by 1,000. Say so.
+  const flat = useMemo(() => {
+    if (!data || !together || normalize) return null;
+    const spans = drawn.map(f => ({ f, s: data.stats[f.key] })).filter(x => x.s);
+    const axis = Math.max(...spans.map(x => x.s!.max)) - Math.min(...spans.map(x => x.s!.min));
+    const hidden = spans.filter(x => x.s!.max > x.s!.min && x.s!.max - x.s!.min < axis * 0.04).map(x => x.f.label);
+    return hidden.length ? hidden : null;
+  }, [data, drawn, together, normalize]);
+
   const readings = series.reduce((n, s) => n + s.data.length, 0);
   const nothing = !!data && readings === 0;
   const chart = data && !nothing && {
@@ -253,14 +271,29 @@ export function TelemetryExplorer({
           </>}
           {drawn.length > 1 && (
             <div className="seg" role="group" aria-label="Chart layout">
-              {!mixedUnits && <button type="button" className={layout === 'overlay' ? 'on' : ''} onClick={() => setLayout('overlay')}>Together</button>}
-              <button type="button" className={layout === 'lanes' ? 'on' : ''} onClick={() => setLayout('lanes')}>Stacked</button>
-              <button type="button" className={layout === 'indexed' ? 'on' : ''} onClick={() => setLayout('indexed')} title="Each series as a percentage of its own range">Indexed</button>
+              <button type="button" aria-pressed={layout === 'overlay'} className={layout === 'overlay' ? 'on' : ''} onClick={() => setLayout('overlay')}>Overlaid</button>
+              <button type="button" aria-pressed={layout === 'lanes'} className={layout === 'lanes' ? 'on' : ''} onClick={() => setLayout('lanes')}>Stacked</button>
             </div>
+          )}
+          {together && (
+            <button type="button" className={`btn btn-sm ${normalize ? 'btn-on' : ''}`} aria-pressed={normalize} onClick={() => setNormalize(v => !v)}
+              title="Draw each parameter from its own lowest (0%) to its own highest (100%), to compare shapes">Normalize</button>
           )}
           {extra}
         </div>
       </div>
+
+      {together && !!series.length && (
+        <div className="explorer-legend" role="group" aria-label="Bring one parameter forward">
+          {drawn.map(f => (
+            <button key={f.key} type="button" aria-pressed={pinned === f.key} className={pinned === f.key ? 'on' : ''} title={pinned === f.key ? 'Show all equally' : `Keep ${f.label} in front`}
+              onClick={() => setPinned(p => (p === f.key ? null : f.key))} onPointerEnter={() => setPointed(f.key)} onPointerLeave={() => setPointed(null)}
+              onFocus={() => setPointed(f.key)} onBlur={() => setPointed(null)}>
+              <i style={{ background: f.color }} />{f.label}{f.unit && <small>{f.unit}</small>}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className={`explorer-plot ${isPlaceholderData ? 'is-loading' : ''}`} style={{ minHeight: height, position: 'relative' }}>
         {before && <button type="button" className="btn btn-sm btn-primary chart-reset" onClick={zoomOut}><ZoomOut size={13} /> Zoom out</button>}
@@ -291,8 +324,16 @@ export function TelemetryExplorer({
               <LineChart {...chart} series={[s]} height={Math.max(110, height / series.length + 20)} hoverTs={hover} onHover={setHover} showXAxis={i === series.length - 1} />
             </div>
           ))
-        ) : <LineChart {...chart} series={series} height={height} normalize={layout === 'indexed'} />)}
+        ) : <LineChart {...chart} series={series} height={height} normalize={normalize} focus={inFront < 0 ? null : inFront} />)}
       </div>
+
+      {flat && !nothing && (
+        <p className="explorer-flat">
+          {flat.length > 1 ? `${flat.slice(0, -1).join(', ')} and ${flat[flat.length - 1]} look` : `${flat[0]} looks`} flat because everything shares one scale.{' '}
+          <button type="button" className="over-link" onClick={() => setNormalize(true)}>Normalize</button> or{' '}
+          <button type="button" className="over-link" onClick={() => setLayout('lanes')}>stack them</button> to see the changes.
+        </p>
+      )}
 
       {data && !nothing && (
         <div className="explorer-stats">

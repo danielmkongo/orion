@@ -3,8 +3,10 @@ import runtimeUrl from './report.client.js?url&no-inline';
 import css from './report.css?raw';
 import apiClient from '@/api/client';
 import { telemetryApi } from '@/api/telemetry';
+import { linkSection, type Pair, type PairMode } from './links';
+import { dashes, distinctColors, seriesColor } from '@/components/charts/colors';
 
-export interface ExportField { key: string; label: string; unit: string; color?: string; kind: 'number' | 'text' }
+export interface ExportField { key: string; label: string; unit: string; color?: string; dash?: string; kind: 'number' | 'text' }
 type Cell = number | string | null;
 export interface DeviceExport {
   device: { id: string; name: string; category: string; serial: string; description: string; since: number };
@@ -19,7 +21,9 @@ export interface DeviceExport {
 export interface Told { text: string; t: number | null; tone?: 'warn' | 'bad'; deviceId: string; device: string; field?: string }
 export interface Story { headline: string; summary: string; advice: string; highlights: Told[] }
 export interface Sections { compare: boolean; side: boolean; together: boolean; reliability: boolean; rhythm: boolean; track: boolean; readings: boolean }
-export interface ReportData { title: string; note: string; org: string; tz: string; from: number; to: number; devices: DeviceExport[]; story: Story | null; show: Sections }
+/** One graph per measurement, all on one graph, or all on one graph as a share of each one's own range. */
+export type Graphs = 'stacked' | 'overlaid' | 'normalized';
+export interface ReportData { title: string; note: string; org: string; tz: string; from: number; to: number; devices: DeviceExport[]; story: Story | null; show: Sections; graphs?: Graphs; pairMode?: PairMode; pairs?: Pair[] }
 
 /** Readings carried by one report. More than this and long periods are grouped, keeping every low and high. */
 const ROWS = 60_000;
@@ -32,7 +36,7 @@ export async function loadReport(ask: { deviceIds: string[]; from: number; to: n
   const worker = async () => {
     for (let job = queue.shift(); job; job = queue.shift()) {
       const { data } = await apiClient.get<DeviceExport>(`/export/device/${job.id}`, { params: { from, to, rows }, timeout: 120_000 });
-      const keys = data.fields.filter(f => f.kind === 'number').map(f => f.key).slice(0, 12);
+      const keys = data.fields.filter(f => f.kind === 'number').map(f => f.key).slice(0, 40);
       if (ask.compare && keys.length) {
         const before = await telemetryApi.timeseries(job.id, keys, from - (to - from), from - 1, 400);
         data.prev = Object.fromEntries(keys.flatMap(k => (before.series[k]?.length ? [[k, before.series[k].map(([t, v]): [number, number] => [t + (to - from), Number(v.toPrecision(6))])]] : [])));
@@ -72,6 +76,15 @@ export function fonts(): Promise<string> {
 }
 
 const text = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+/** Every measurement gets its own colour, also when the device's settings give them all the same one. */
+function inked(fields: ExportField[]): ExportField[] {
+  const numbers = fields.filter(f => f.kind === 'number');
+  // Some devices store colours by the name Orion's own pages use, such as hsl(var(--info)). A report has no such names,
+  // and a line without a valid colour is not drawn at all, so only plain colour codes are kept.
+  const colors = distinctColors(numbers.map((f, i) => (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(f.color?.trim() ?? '') ? f.color!.trim() : seriesColor(i))));
+  const dash = dashes(colors);
+  return fields.map(f => { const i = numbers.indexOf(f); return i < 0 ? f : { ...f, color: colors[i].replace('--series-', '--s'), dash: dash[i] }; });
+}
 const short = (v: Cell) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toPrecision(7)) : v);
 
 /**
@@ -87,7 +100,7 @@ export function reportHtml(r: ReportData, opts: { preview: boolean; dark?: boole
     devices: r.devices.map(d => {
       let last = 0;
       const cols = (c?: Record<string, Cell[]>) => c && Object.fromEntries(d.fields.filter(f => c[f.key]).map(f => [f.key, c[f.key].map(short)]));
-      return { ...d, t0: 0, t: d.t.map(t => { const step = Math.round(t) - last; last += step; return step; }), cols: cols(d.cols), lo: cols(d.lo), hi: cols(d.hi) };
+      return { ...d, fields: inked(d.fields), links: r.show.together ? linkSection(d, r.pairMode, r.pairs) : null, t0: 0, t: d.t.map(t => { const step = Math.round(t) - last; last += step; return step; }), cols: cols(d.cols), lo: cols(d.lo), hi: cols(d.hi) };
     }),
   }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   const base = typeof location === 'undefined' ? '' : location.origin;

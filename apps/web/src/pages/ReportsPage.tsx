@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { FileDown, Image, Loader2, Printer, Save, Sheet, Table2, Trash2 } from 'lucide-react';
@@ -8,7 +8,9 @@ import { orgApi } from '@/api/auth';
 import { devicesApi } from '@/api/devices';
 import { RangePicker } from '@/components/charts/TelemetryExplorer';
 import { DAY, preset, resolveRange, type TimeRange } from '@/components/charts/time';
-import { MAX_DEVICES, fonts, loadReport, pickFields, reportHtml, toPng, type ReportData, type Sections } from '@/export/build';
+import { MAX_DEVICES, fonts, loadReport, pickFields, reportHtml, toPng, type Graphs, type ReportData, type Sections } from '@/export/build';
+import { PairPicker, type PairOption } from '@/components/reports/PairPicker';
+import { cleanPairs, rankPairs, type Pair, type PairMode } from '@/export/links';
 import { useFmtTs } from '@/lib/use-fmt-ts';
 import { saveBlob } from '@/lib/utils';
 import { useUIStore } from '@/store/ui.store';
@@ -16,10 +18,10 @@ import { useUIStore } from '@/store/ui.store';
 const ALL: Sections = { compare: true, side: true, together: true, reliability: true, rhythm: true, track: true, readings: true };
 const NONE: Sections = { compare: false, side: false, together: false, reliability: false, rhythm: false, track: false, readings: false };
 const SECTIONS: Array<[keyof Sections, string, string]> = [
-  ['compare', 'The period before', 'A dashed line behind every chart'],
+  ['compare', 'The period before', 'A dashed line behind each stacked graph'],
   ['reliability', 'Who was reporting', 'Hours with and without data'],
   ['side', 'Devices side by side', 'The same measurement, ranked'],
-  ['together', 'What moves together', 'Related measurements'],
+  ['together', 'What moves together', 'How your measurements relate'],
   ['rhythm', 'Hour by hour', 'The daily pattern'],
   ['track', 'Where it went', 'Routes, for devices that move'],
   ['readings', 'Every reading', 'A table to look things up in'],
@@ -32,14 +34,17 @@ const KINDS: Array<{ name: string; about: string; show: Sections; range: string 
   { name: 'Journeys', about: 'Where vehicles went', show: { ...NONE, track: true, compare: true }, range: '24h' },
 ];
 
-interface Setup { title: string; note: string; devices: string[]; fields: string[]; range: TimeRange; show: Sections }
+interface Setup { title: string; note: string; devices: string[]; fields: string[]; range: TimeRange; show: Sections; graphs: Graphs; pairMode: PairMode; pairs: Pair[] }
+/** Stands for "no measurement", because an empty list means all of them. */
+const NO_FIELD = '-';
 interface Saved extends Setup { id: string }
 const STORE = 'orion_saved_reports';
 function readSaved(): Saved[] {
   try {
     const list = JSON.parse(localStorage.getItem(STORE) ?? '[]');
     return (Array.isArray(list) ? list : []).filter(r => r?.id && Array.isArray(r.devices)).map(r => ({
-      note: '', fields: [], ...r, show: { ...ALL, ...r.show },
+      note: '', fields: [], graphs: 'stacked' as const, ...r, pairMode: r.pairMode === 'mine' ? 'mine' : 'auto', pairs: cleanPairs(r.pairs), // setups from before pairs could be chosen use Automatic
+      show: { ...ALL, ...r.show },
       range: typeof r.range === 'string' ? preset(r.range) : r.range ?? preset('7d'), // saved before reports had sections
     }));
   } catch { return []; }
@@ -61,7 +66,7 @@ export function ReportsPage() {
   const { displayTz: tz } = useFmtTs();
   const dark = useUIStore(s => s.theme) === 'dark', still = !useUIStore(s => s.animationsEnabled);
   const [query] = useSearchParams();
-  const [setup, setSetup] = useState<Setup>(() => ({ title: '', note: '', devices: [], fields: [], range: preset('7d'), show: ALL, ...fromLink(query) }));
+  const [setup, setSetup] = useState<Setup>(() => ({ title: '', note: '', devices: [], fields: [], range: preset('7d'), show: ALL, graphs: 'stacked', pairMode: 'auto', pairs: [], ...fromLink(query) }));
   const [saved, setSaved] = useState(readSaved);
   const [find, setFind] = useState('');
   const [busy, setBusy] = useState('');
@@ -100,16 +105,31 @@ export function ReportsPage() {
     return [...all];
   }, [loaded.data]);
   const report = useMemo<ReportData | null>(() => {
-    if (!loaded.data?.devices.length) return null;
+    if (!loaded.data?.devices.length || setup.fields[0] === NO_FIELD) return null;
     const keep = setup.fields.filter(k => parameters.some(([key]) => key === k));
     const story = loaded.data.story;
     return {
-      title: shownTitle, note: note.trim(), org: org?.name ?? '', tz, from: loaded.data.devices[0].from, to: loaded.data.devices[0].to, show: setup.show,
+      title: shownTitle, note: note.trim(), org: org?.name ?? '', tz, from: loaded.data.devices[0].from, to: loaded.data.devices[0].to, show: setup.show, graphs: setup.graphs, pairMode: setup.pairMode, pairs: setup.pairs,
       devices: loaded.data.devices.map(d => pickFields(d, keep)),
       story: story && keep.length ? { ...story, highlights: story.highlights.filter(h => !h.field || keep.includes(h.field)) } : story,
     };
-  }, [loaded.data, shownTitle, note, org?.name, tz, setup.show, setup.fields, parameters]);
+  }, [loaded.data, shownTitle, note, org?.name, tz, setup.show, setup.graphs, setup.pairMode, setup.pairs, setup.fields, parameters]);
   const html = useMemo(() => (report ? reportHtml(report, { preview: true, dark, still }) : ''), [report, dark, still]);
+  const picked = parameters.map(([key]) => key).filter(k => setup.fields.includes(k));
+  const measuring = setup.fields[0] === NO_FIELD ? [] : picked.length ? picked : parameters.map(([key]) => key);
+  // Only numbers can be compared. Parameters that share a name also show the name the device uses.
+  const comparable = useMemo<PairOption[]>(() => {
+    const numbers = new Set((loaded.data?.devices ?? []).flatMap(d => d.fields.filter(f => f.kind === 'number').map(f => f.key)));
+    const list = parameters.filter(([key]) => numbers.has(key));
+    return list.map(([key, label]) => ({ key, label: list.filter(o => o[1] === label).length > 1 ? `${label} (${key})` : label }));
+  }, [loaded.data, parameters]);
+  const suggestion = useMemo<Pair | undefined>(() => {
+    if (!setup.show.together || setup.pairMode !== 'mine' && setup.pairs.length) return undefined;
+    for (const d of report?.devices ?? []) { const top = rankPairs(d).pairs[0]; if (top) return [top.a.key, top.b.key]; }
+    return undefined;
+  }, [report, setup.show.together, setup.pairMode, setup.pairs.length]);
+  const sentBoth = (p: Pair) => (loaded.data?.devices ?? []).some(d => p.every(k => d.fields.some(f => f.key === k && f.kind === 'number')));
+  const held = setup.show.together && setup.pairMode === 'mine' ? setup.pairs.filter(p => p.some(k => comparable.some(o => o.key === k) && !measuring.includes(k))).length : 0;
   const updating = loaded.isFetching || !!busy;
   const total = report?.devices.reduce((n, d) => n + d.total, 0) ?? 0;
 
@@ -143,7 +163,7 @@ export function ReportsPage() {
   const toggle = (id: string) => change({ devices: setup.devices.includes(id) ? setup.devices.filter(x => x !== id) : [...setup.devices, id].slice(0, MAX_DEVICES) });
 
   const take5: Array<[string, string, string, typeof Sheet]> = [
-    ['pdf', 'PDF', 'For printing and signing', Printer], ['xlsx', 'Excel', 'Live charts and formulas', Sheet],
+    ['pdf', 'PDF', 'Still pages for printing and signing', Printer], ['xlsx', 'Excel', 'Live charts and formulas', Sheet],
     ['png', 'Picture', 'For chats and slides', Image], ['csv', 'CSV', 'Every reading, untouched', Table2],
   ];
   const kind = KINDS.find(k => JSON.stringify(k.show) === JSON.stringify(setup.show));
@@ -180,14 +200,30 @@ export function ReportsPage() {
 
             <fieldset><legend>Period</legend><RangePicker value={setup.range} onChange={range => change({ range })} ids={['24h', '7d', '30d', '90d']} tz={tz} /></fieldset>
 
-            {parameters.length > 1 && <fieldset><legend>Measurements</legend><div className="rep-chips">
-              {parameters.map(([key, label]) => { const on = !setup.fields.length || setup.fields.includes(key); return (
+            {parameters.length > 1 && <fieldset><legend>Measurements <small>{measuring.length} of {parameters.length}</small></legend>
+              <div className="rep-row-all">
+                <button type="button" className="btn btn-sm" disabled={measuring.length === parameters.length} onClick={() => change({ fields: [] })}>Select all</button>
+                <button type="button" className="btn btn-sm" disabled={!measuring.length} onClick={() => change({ fields: [NO_FIELD] })}>Clear</button>
+              </div>
+              <div className="rep-chips">
+              {parameters.map(([key, label]) => { const on = measuring.includes(key); return (
                 <button key={key} type="button" aria-pressed={on} onClick={() => {
-                  const now = setup.fields.length ? setup.fields : parameters.map(p => p[0]);
-                  const next = now.includes(key) ? now.filter(k => k !== key) : [...now, key];
-                  if (next.length) change({ fields: next.length === parameters.length ? [] : next });
+                  const next = on ? measuring.filter(k => k !== key) : [...measuring, key];
+                  change({ fields: !next.length ? [NO_FIELD] : next.length === parameters.length ? [] : next });
                 }}>{label}</button>); })}
-            </div></fieldset>}
+              </div>
+              {held > 0 && <p className="rep-held" role="status">{held === 1 ? 'One of your pairs uses' : `${held} of your pairs use`} a parameter that is not selected, so {held === 1 ? 'it is' : 'they are'} not in the report. See What moves together.</p>}
+            </fieldset>}
+
+            <fieldset><legend>Graphs</legend>
+              <div className="rep-row-all">
+                <div className="seg" role="group" aria-label="How graphs are drawn">
+                  <button type="button" aria-pressed={setup.graphs === 'stacked'} className={setup.graphs === 'stacked' ? 'on' : ''} onClick={() => change({ graphs: 'stacked' })}>Stacked</button>
+                  <button type="button" aria-pressed={setup.graphs !== 'stacked'} className={setup.graphs !== 'stacked' ? 'on' : ''} onClick={() => change({ graphs: setup.graphs === 'stacked' ? 'overlaid' : setup.graphs })}>Overlaid</button>
+                </div>
+              </div>
+              {setup.graphs !== 'stacked' && <label className="rep-check"><input type="checkbox" checked={setup.graphs === 'normalized'} onChange={e => change({ graphs: e.target.checked ? 'normalized' : 'overlaid' })} /> Normalize, to compare shapes when the sizes are very different</label>}
+            </fieldset>
 
             <fieldset><legend>Title and your own words</legend>
               <input className="input" maxLength={80} value={setup.title} onChange={e => change({ title: e.target.value })} placeholder={title} aria-label="Title" />
@@ -195,7 +231,10 @@ export function ReportsPage() {
             </fieldset>
 
             <fieldset><legend>Include</legend><div className="rep-parts">
-              {SECTIONS.map(([key, name, about]) => <label key={key}><input type="checkbox" checked={setup.show[key]} onChange={() => change({ show: { ...setup.show, [key]: !setup.show[key] } })} /><span>{name}<small>{about}</small></span></label>)}
+              {SECTIONS.map(([key, name, about]) => <Fragment key={key}><label><input type="checkbox" checked={setup.show[key]} onChange={() => change({ show: { ...setup.show, [key]: !setup.show[key] } })} /><span>{name}<small>{about}</small></span></label>
+                {key === 'together' && setup.show.together && <PairPicker mode={setup.pairMode} pairs={setup.pairs} options={comparable} measuring={measuring} suggestion={suggestion} shared={sentBoth}
+                  onChange={change} onSelect={keys => { const next = [...measuring, ...keys]; change({ fields: next.length === parameters.length ? [] : next }); }} />}
+              </Fragment>)}
             </div></fieldset>
 
             <button type="button" className="btn btn-sm" disabled={!setup.devices.length} onClick={() => { store([...saved.filter(s => s.title !== title), { ...setup, title, id: String(Date.now()) }]); toast.success('Saved in this browser. It always opens with fresh data.'); }}><Save size={13} /> Save this setup</button>
@@ -204,7 +243,7 @@ export function ReportsPage() {
           <section className="rep-paper">
             <div className="rep-take">
               <button type="button" className="rep-main" disabled={!report || updating} onClick={() => take('html')}>
-                {busy === 'html' ? <Loader2 size={18} className="animate-spin" /> : <FileDown size={18} />}<span><b>Living report</b><small>One file that plays back. Opens anywhere, even offline</small></span>
+                {busy === 'html' ? <Loader2 size={18} className="animate-spin" /> : <FileDown size={18} />}<span><b>Living report</b><small>Interactive web file. Press Play, even offline</small></span>
               </button>
               {take5.map(([id, name, about, Icon]) => <button key={id} type="button" disabled={!report || updating} onClick={() => take(id)}>
                 {busy === id ? <Loader2 size={16} className="animate-spin" /> : <Icon size={16} />}<span><b>{name}</b><small>{about}</small></span>
@@ -213,7 +252,7 @@ export function ReportsPage() {
             <div className={`rep-frame ${loaded.isFetching ? 'is-loading' : ''}`} aria-busy={loaded.isFetching}>
               {loaded.isError ? <div className="explorer-empty"><strong>The report could not be made</strong><button className="btn btn-sm" onClick={() => loaded.refetch()}>Try again</button></div>
                 : html ? <iframe ref={frame} title={`Preview of ${title}`} srcDoc={html} sandbox="allow-scripts allow-modals allow-downloads" />
-                  : <div className="explorer-empty">{setup.devices.length ? <><Loader2 size={18} className="animate-spin" /><span>Reading the data</span></> : <span>Choose a device</span>}</div>}
+                  : <div className="explorer-empty">{setup.fields[0] === NO_FIELD && loaded.data ? <span>Choose at least one measurement</span> : setup.devices.length ? <><Loader2 size={18} className="animate-spin" /><span>Reading the data</span></> : <span>Choose a device</span>}</div>}
             </div>
             {report && <p className="rep-foot">{report.devices.some(d => d.bucketMs) ? `${total.toLocaleString()} readings, grouped to keep the file light. Every low and high is kept, and the CSV has each single reading.` : `${total.toLocaleString()} readings, all inside the file.`} {to - from > 85 * DAY && 'Readings are kept for 90 days.'}</p>}
           </section>

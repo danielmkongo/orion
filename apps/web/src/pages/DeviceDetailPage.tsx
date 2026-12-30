@@ -9,6 +9,7 @@ import { useFmtTs } from '@/lib/use-fmt-ts';
 import { Select } from '@/components/ui/Select';
 import { useUIStore } from '@/store/ui.store';
 import { useSocket } from '@/hooks/useSocket';
+import { fieldColors } from '@/components/charts/colors';
 import { RangePicker, TelemetryExplorer } from '@/components/charts/TelemetryExplorer';
 import { formatValue, preset, resolveRange, type TimeRange } from '@/components/charts/time';
 import { OrionMap } from '@/components/map';
@@ -24,7 +25,7 @@ import { readPayload } from '@/lib/commands';
 import { CodeGenWizard } from '@/components/devices/CodeGenWizard';
 import { LocationPicker } from '@/components/devices/LocationPicker';
 
-const COLORS = ['hsl(var(--primary))', 'hsl(var(--info))', 'hsl(var(--good))', 'hsl(var(--warn))', '#A06CD5', '#06B6D4'];
+const COLORS = ['#f47230', '#257de0', '#00b894', '#f2a600', '#6a4ce2', '#06b6d4'];
 
 const SHARE_DURATIONS = [
   { value: '24h',   label: '24 hours',   seconds: 86_400 },
@@ -222,6 +223,7 @@ export function DeviceDetailPage() {
     .map((f: any) => [f.key, null] as [string, null]);
   const numericFields: Array<[string, number | null]> = [...telemetryNumerics, ...schemaNumerics];
   const fieldInfo = useDeviceFields(d, fields);
+  const lineColors = fieldColors(fieldInfo, chartFields);
 
   useEffect(() => {
     if (chartFields.length === 0 && numericFields.length > 0) {
@@ -609,7 +611,7 @@ export function DeviceDetailPage() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))' }}>
             {numericFields.map(([k, v], i) => {
               const fMeta = schemaFields.find((f: any) => f.key === k);
-              const fColor = fMeta?.chartColor ?? COLORS[i % COLORS.length];
+              const fColor = lineColors[k] ?? fMeta?.chartColor ?? COLORS[i % COLORS.length];
               const selected = chartFields.includes(k);
               return (
                 <button

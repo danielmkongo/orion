@@ -79,7 +79,7 @@ export function OverseerPage() {
       {o && (
         <section style={{ margin: '28px 0 36px' }}>
           <div className="dash-head"><h2>New each day, last 30 days</h2><span className="over-legend"><i style={{ background: 'var(--series-1)' }} />Accounts<i style={{ background: 'var(--series-2)' }} />Devices</span></div>
-          <LineChart height={170} displayTz="UTC" series={[
+          <LineChart height={170} names={false} displayTz="UTC" series={[
             { name: 'Accounts', data: growth('users') }, { name: 'Devices', data: growth('devices') },
           ] as any} />
         </section>

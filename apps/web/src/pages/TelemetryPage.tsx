@@ -5,7 +5,7 @@ import { ArrowRight } from 'lucide-react';
 import { devicesApi } from '@/api/devices';
 import { telemetryApi } from '@/api/telemetry';
 import { TelemetryExplorer } from '@/components/charts/TelemetryExplorer';
-import { seriesColor } from '@/components/charts/LineChart';
+import { fieldColors } from '@/components/charts/colors';
 import { formatValue, preset, type TimeRange } from '@/components/charts/time';
 import { useSocket } from '@/hooks/useSocket';
 import { useDeviceFields } from '@/lib/fields';
@@ -43,6 +43,8 @@ export function TelemetryPage() {
     const own = (chosen[deviceId ?? ''] ?? []).filter(k => fields.some(f => f.key === k));
     return own.length ? own : fields.slice(0, 1).map(f => f.key);
   }, [chosen, deviceId, fields]);
+
+  const colors = useMemo(() => fieldColors(fields, selected), [fields, selected]);
 
   const toggle = (key: string) => {
     const next = selected.includes(key) ? selected.filter(k => k !== key) : [...selected, key].slice(-6);
@@ -83,12 +85,12 @@ export function TelemetryPage() {
         <div style={{ minWidth: 0 }}>
           {fields.length > 0 && (
             <div className="telemetry-fields" role="group" aria-label="Parameters">
-              {fields.map((f, i) => {
+              {fields.map(f => {
                 const active = selected.includes(f.key);
                 const v = values[f.key];
                 return (
                   <button key={f.key} aria-pressed={active} className={active ? 'is-on' : ''} onClick={() => toggle(f.key)}>
-                    <span><i style={{ background: active ? f.color ?? seriesColor(i) : 'transparent' }} />{f.label}</span>
+                    <span><i style={{ background: active ? colors[f.key] : 'transparent' }} />{f.label}</span>
                     <b>{typeof v === 'boolean' ? (v ? 'On' : 'Off') : formatValue(v as number)} <small>{f.unit}</small></b>
                   </button>
                 );

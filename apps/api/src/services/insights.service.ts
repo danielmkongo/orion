@@ -63,6 +63,14 @@ export function findingsFor(e: DeviceExport, before: SeriesResult | null, tz: st
   }
   if (metres > 1000) out.push({ kind: 'travel', weight: 42, t: null, values: { distance: `${metres < 10_000 ? (metres / 1000).toFixed(1) : Math.round(metres / 1000).toLocaleString('en-GB')} km` } });
 
+  // The local hour of each reading is the same for every field, and a clock only ever changes on a quarter of an hour.
+  const offsets = new Map<number, number>(), localHour: number[] = [];
+  const hourOf = (i: number) => localHour[i] ??= (() => {
+    const quarter = Math.floor(e.t[i] / (15 * MIN));
+    let off = offsets.get(quarter);
+    if (off === undefined) offsets.set(quarter, (off = tzOffsetMs(tz, quarter * 15 * MIN)));
+    return Math.floor((((e.t[i] + off) % DAY) + DAY) % DAY / HOUR);
+  })();
   for (const f of e.fields) {
     if (f.kind !== 'number' || SKIP.test(f.key)) continue;
     const v = e.cols[f.key] as Array<number | null>, lo = e.lo?.[f.key] ?? v, hi = e.hi?.[f.key] ?? v;
@@ -96,7 +104,7 @@ export function findingsFor(e: DeviceExport, before: SeriesResult | null, tz: st
 
     if (span >= 2 * DAY) {
       const hours = Array.from({ length: 24 }, () => ({ s: 0, n: 0 }));
-      for (const i of idx) { const h = hours[Math.floor((((e.t[i] + tzOffsetMs(tz, e.t[i])) % DAY) + DAY) % DAY / HOUR)]; h.s += v[i]!; h.n++; }
+      for (const i of idx) { const h = hours[hourOf(i)]; h.s += v[i]!; h.n++; }
       if (hours.every(h => h.n)) {
         const m = hours.map(h => h.s / h.n), top = Math.max(...m);
         if (top - Math.min(...m) > spread * 0.4) out.push({ ...base, kind: 'pattern', weight: 32, t: null, values: { ...p, hour: `${String(m.indexOf(top)).padStart(2, '0')}:00` } });
