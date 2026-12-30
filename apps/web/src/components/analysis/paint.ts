@@ -1,4 +1,4 @@
-import { DAY, HOUR, MINUTE, exactly, formatDuration, formatMoment, formatTick, formatValue, niceTicks, quietAfter, timeTicks } from '@/components/charts/time';
+import { DAY, HOUR, MINUTE, exactly, formatDuration, formatMoment, formatTick, formatValue, niceTicks, paceOf, bridgeAfter, timeTicks } from '@/components/charts/time';
 import { dashes, distinctColors, seriesColor } from '@/components/charts/colors';
 import { elapsed } from '@/components/explore/runs';
 import { ELAPSED } from '@/components/explore/Timeline';
@@ -54,7 +54,7 @@ function know(c: Extract<Chart, { type: 'line' }>): Known {
   for (const t of c.traces) {
     let up = true, last = -Infinity; const steps: number[] = [], by = Math.max(1, Math.floor(t.x.length / 2000));
     for (let i = 0; i < t.x.length; i++) { const v = t.x[i]; if (!Number.isFinite(v)) continue; if (!log || v > 0) { if (v < from) from = v; if (v > to) to = v; } if (v < last) up = false; else if (i && i % by === 0 && last > -Infinity) steps.push(v - last); last = v; }
-    steps.sort((a, b) => a - b); rising.push(up); pause.push(c.x.kind === 'time' && steps.length > 4 ? quietAfter(steps[steps.length >> 1]) : Infinity);
+    steps.sort((a, b) => a - b); rising.push(up); pause.push(c.x.kind === 'time' && steps.length > 4 ? bridgeAfter(paceOf(steps)) : Infinity);
   }
   if (!(to > from)) { const m = Number.isFinite(from) ? from : 0, w = c.x.kind === 'time' ? MINUTE : Math.abs(m) || 1; from = log ? m / 2 : m - w; to = log ? m * 2 : m + w; }
   const k = { full: { from, to }, rising, pause }; cache.set(c, k); return k;

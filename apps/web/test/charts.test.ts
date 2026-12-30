@@ -52,6 +52,28 @@ describe('lines', () => {
     expect(segments).toHaveLength(2);
     expect(gaps).toHaveLength(1);
   });
+  const at = (waits: number[]) => { let t = NOW; return [{ ts: t, value: 1 }, ...waits.map(w => ({ ts: (t += w), value: 1 }))]; };
+  const S = 1000, repeat = (w: number[], n: number) => Array.from({ length: n }, () => w).flat();
+  const pieces = (w: number[]) => splitGaps(at(w)).segments.map(x => x.length);
+  it('keeps the line of a sensor that is not on time', () => {
+    expect(pieces(repeat([2 * S, 15 * MINUTE], 40))).toEqual([81]); // sent in pairs
+    expect(pieces(repeat([S, S, S, S, 20 * MINUTE], 30))).toEqual([151]); // sent in bursts
+    let seed = 5; const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    expect(pieces(Array.from({ length: 300 }, () => (3 + random() * 57) * MINUTE))).toEqual([301]); // 3 to 60 minutes
+    expect(pieces([...repeat([MINUTE], 400), ...repeat([HOUR], 12), ...repeat([MINUTE], 400)])).toEqual([813]); // slower for half a day
+  });
+  it('breaks at almost twice the pace of each sensor, whatever that pace is', () => {
+    for (const pace of [200, 5 * S, MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE, HOUR, DAY]) {
+      const own = repeat([pace], 20);
+      expect(pieces([...own, pace * 1.13, ...own, pace * 1.5, ...own])).toEqual([63]); // late
+      expect(pieces([...own, pace * 1.8, ...own])).toEqual([21, 21]);
+      expect(pieces([...own, pace * 2, ...own])).toEqual([21, 21]); // one reading missed
+    }
+  });
+  it('still shows a real silence of such a sensor', () => {
+    expect(pieces([...repeat([2 * S, 15 * MINUTE], 20), 9 * HOUR, ...repeat([2 * S, 15 * MINUTE], 20)])).toEqual([41, 41]);
+    expect(pieces([...repeat([15 * MINUTE], 32), 16 * HOUR, ...repeat([15 * MINUTE], 32), 16 * HOUR, ...repeat([15 * MINUTE], 32)])).toEqual([33, 33, 33]); // off every night
+  });
   it('finds a spike and leaves normal readings alone', () => {
     const p = points(80);
     expect(findAnomalies(p)).toHaveLength(0);

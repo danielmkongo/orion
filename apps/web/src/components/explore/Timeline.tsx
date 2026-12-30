@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { spreadLabels, useWidth, type ChartMarker } from '@/components/charts/LineChart';
-import { DAY, HOUR, MINUTE, exactly, formatDuration, formatMoment, formatTick, formatValue, niceTicks, silences, silenceWords, timeTicks } from '@/components/charts/time';
+import { DAY, HOUR, MINUTE, exactly, formatDuration, formatMoment, formatTick, formatValue, niceTicks, silences, silenceWords, timeTicks, breaksAt } from '@/components/charts/time';
 import { elapsed } from './runs';
 import { lastBefore, pickLevel, type Piece, type PointStore } from './tiles';
 import type { TimeView } from './view';
@@ -85,11 +85,12 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
       let lo = Infinity, hi = -Infinity;
       for (let i = a; i <= b; i++) { const q = pts[i]; if (q[0] < o + from || q[0] > o + to) continue; lo = Math.min(lo, single || l.fast ? q[2] : q[1]); hi = Math.max(hi, single || l.fast ? q[3] : q[1]); }
       const segs: Array<[number, number]> = []; let open = a;
-      for (let i = a + 1; i <= b; i++) if (pts[i][0] - pts[i - 1][0] > piece.quiet) { segs.push([open, i - 1]); open = i; }
+      const quiet = l.fast ? piece.pause : piece.quiet, when = (i: number) => pts[i][0];
+      for (let i = a + 1; i <= b; i++) if (l.fast ? pts[i][0] - pts[i - 1][0] > quiet : breaksAt(when, i, quiet, 0, pts.length - 1)) { segs.push([open, i - 1]); open = i; }
       if (b >= a) segs.push([open, b]);
       // Time that is still loading is not silence.
       const heard = [...segs.map(([i, j]) => [pts[i][0] - o, pts[j][0] - o] as [number, number]), ...piece.missing.map(([i, j]) => [i - o, j - o] as [number, number])];
-      return { l, o, pts, a, b, lo, hi, piece, segs, heard, quiet: piece.quiet };
+      return { l, o, pts, a, b, lo, hi, piece, segs, heard, quiet };
     });
     let lo = Math.min(...parts.map(x => x.lo)), hi = Math.max(...parts.map(x => x.hi));
     const any = Number.isFinite(lo);

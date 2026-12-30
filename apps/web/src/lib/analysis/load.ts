@@ -1,3 +1,4 @@
+import { paceOf } from '@/components/charts/time';
 import type { RawData } from '@/api/telemetry';
 import { answer, type Reply } from './worker';
 import { TooLittle, type Info, type Job, type Result, type Series } from './types';
@@ -12,7 +13,7 @@ export function toSeries(raw: RawData, x: Pick<Info, 'id' | 'key' | 'label' | 'u
     return { ...as, t: t.slice(0, k), v: v.slice(0, k), step, fast: true, bucketMs: 0, total: w.total };
   }
   const r = raw.readings[x.key], t = Float64Array.from(r?.t ?? []), v = Float64Array.from(r?.v ?? []), d = new Float64Array(Math.max(0, t.length - 1)); for (let i = 0; i < d.length; i++) d[i] = t[i + 1] - t[i]; d.sort();
-  return { ...as, t, v, step: d.length ? d[d.length >> 1] || x.step : x.step, fast: false, bucketMs: raw.bucketMs, total: raw.bucketMs ? raw.total : t.length };
+  return { ...as, t, v, step: paceOf(d) || x.step, fast: false, bucketMs: raw.bucketMs, total: raw.bucketMs ? raw.total : t.length };
 }
 
 let worker: Worker | null | undefined, count = 0;

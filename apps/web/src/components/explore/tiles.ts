@@ -1,5 +1,5 @@
 import type { SeriesPoint, Timeseries } from '@/api/telemetry';
-import { DAY, HOUR, MINUTE, quietAfter } from '@/components/charts/time';
+import { DAY, HOUR, MINUTE, bridgeAfter, paceOf, quietAfter } from '@/components/charts/time';
 
 /** Size of one point at each zoom level. The same steps the server groups by, so every piece lines up. */
 export const LEVELS = [
@@ -22,7 +22,7 @@ export function lastBefore(points: SeriesPoint[], t: number): number {
   return lo - 1;
 }
 
-export interface Piece { points: SeriesPoint[]; quiet: number; missing: Array<[number, number]>; failed: boolean; /** What is missing is not on its way: it was never worked out. */ idle?: boolean }
+export interface Piece { points: SeriesPoint[]; quiet: number; /** The same for fast samples, whose blocks have real pauses between them. */ pause: number; missing: Array<[number, number]>; failed: boolean; /** What is missing is not on its way: it was never worked out. */ idle?: boolean }
 /** Where the graph gets its points from. */
 export type PointStore = Pick<TileStore, 'version' | 'subscribe' | 'want' | 'points'>;
 interface Tile { device: string; level: number; index: number; data: Map<string, SeriesPoint[]>; asked: Set<string>; flying: Set<string>; stale: boolean; retryAt: number; used: number }
@@ -115,10 +115,10 @@ export class TileStore {
       if (other) { widest = Math.max(widest, other.level); for (const p of other.points) out.push(p); } else missing.push([a, b]);
     }
     const steps: number[] = []; for (let i = 1; i < out.length; i++) steps.push(out[i][0] - out[i - 1][0]);
-    const usual = steps.sort((a, b) => a - b)[steps.length >> 1] ?? 0;
+    const usual = steps.sort((a, b) => a - b)[steps.length >> 1] ?? 0, pace = paceOf(steps);
     // Fast samples fill every column, so a few empty columns already are a pause.
     const full = usual > 0 && usual < 1000 && usual <= widest * 1.01;
-    const piece = { points: out, quiet: full ? Math.max(usual * 4, widest * 2.5) : quietAfter(usual, widest), missing, failed };
+    const piece = { points: out, quiet: quietAfter(pace, widest), pause: full ? Math.max(usual * 4, widest * 2.5) : bridgeAfter(usual, widest), missing, failed };
     if (this.read.size > 400) this.read.clear();
     this.read.set(key, { version: this.version, piece });
     return piece;

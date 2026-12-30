@@ -162,20 +162,47 @@ function median(sorted: number[]): number {
   return sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
 }
 
-/** How long a pause must be before it counts as silence. It follows the speed of the sensor: minutes for a slow one, milliseconds for a fast one. */
-export const quietAfter = (usual: number, bucketMs = 0) => Math.max(usual * 4, bucketMs * 2.5, usual > 0 ? Math.min(2 * MINUTE, usual * 20) : 2 * MINUTE);
+/**
+ * How long a pause may be before the line breaks, as a share of the normal pace of the sensor: a little late still belongs
+ * to the line, almost twice the pace does not. There is no fixed time in it, because every sensor has its own pace.
+ */
+export const LATE = 1.75;
+export const quietAfter = (pace: number, bucketMs = 0) => (pace > 0 ? Math.max(pace * LATE, bucketMs * 2) : Math.max(2 * MINUTE, bucketMs * 2));
+/** How long a pause calculations may bridge. One or two missed readings are filled in, so that a spectrum or a sum does not fall apart. */
+export const bridgeAfter = (pace: number, bucketMs = 0) => Math.max(pace * 4, bucketMs * 2.5, pace > 0 ? Math.min(2 * MINUTE, pace * 20) : 2 * MINUTE);
+
+/**
+ * The normal time between readings, from intervals in rising order. Usually the middle one. A sensor that sends in pairs or
+ * bursts, or never quite on time, has many longer waits too: those are its pace, not silence.
+ */
+export function paceOf(sorted: ArrayLike<number>): number {
+  const n = sorted.length; if (!n) return 0;
+  const usual = sorted[Math.floor(n / 2)], long = sorted[Math.min(n - 1, Math.floor(n * 0.9))];
+  return n >= 3 && long > usual * LATE ? long : usual;
+}
+
+/**
+ * Whether the line breaks before reading `i`. The wait must be long for this sensor, and also next to the waits around it:
+ * a sensor that slows down for a while is still sending. `from` and `to` are the first and last reading that may be looked at.
+ */
+export function breaksAt(t: (i: number) => number, i: number, limit: number, from: number, to: number): boolean {
+  const wait = t(i) - t(i - 1); if (!(wait > limit)) return false;
+  const near: number[] = []; for (let k = Math.max(from + 1, i - 5); k <= Math.min(to, i + 5); k++) if (k !== i) near.push(t(k) - t(k - 1));
+  if (near.length < 3) return true;
+  near.sort((a, b) => b - a); return wait > near[Math.floor(near.length * 0.35)] * LATE;
+}
 
 /** Split where a device went quiet, so silence is drawn as a gap and never as a line. */
 export function splitGaps(points: Point[], bucketMs = 0): { segments: Point[][]; gaps: Array<{ from: number; to: number }>; quiet: number } {
   if (points.length < 2) return { segments: points.length ? [points] : [], gaps: [], quiet: quietAfter(0, bucketMs) };
   const deltas: number[] = [];
   for (let i = 1; i < points.length; i++) deltas.push(points[i].ts - points[i - 1].ts);
-  const limit = quietAfter(median([...deltas].sort((a, b) => a - b)), bucketMs);
+  const limit = quietAfter(paceOf([...deltas].sort((a, b) => a - b)), bucketMs);
   const segments: Point[][] = [];
   const gaps: Array<{ from: number; to: number }> = [];
   let current = [points[0]];
   for (let i = 1; i < points.length; i++) {
-    if (deltas[i - 1] > limit) {
+    if (breaksAt(k => points[k].ts, i, limit, 0, points.length - 1)) {
       segments.push(current);
       gaps.push({ from: points[i - 1].ts, to: points[i].ts });
       current = [];

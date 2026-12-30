@@ -39,11 +39,14 @@
   const at = (t, x) => { let lo = 0, hi = t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] <= x) lo = m + 1; else hi = m; } return lo - 1; }; // last index ≤ x
   const median = a => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1] ?? 0; };
 
+  // The normal time between readings. Pairs, bursts and late readings are the pace of a sensor, not silence.
+  const pace = a => { const s = [...a].sort((x, y) => x - y), mid = s[s.length >> 1] ?? 0, far = s[Math.min(s.length - 1, Math.floor(s.length * 0.9))] ?? 0; return s.length >= 3 && far > mid * 1.75 ? far : mid; };
+
   /* ── data ── */
   const devices = R.devices.map(d => {
     let t0 = d.t0; const t = d.t.map(x => (t0 += x));
-    const step = median(t.slice(1).map((x, i) => x - t[i]));
-    const quiet = Math.max(step * 4, d.bucketMs * 2.5, step > 0 ? Math.min(2 * MIN, step * 20) : 2 * MIN); // silence follows the speed of the sensor
+    const step = pace(t.slice(1).map((x, i) => x - t[i]));
+    const quiet = step > 0 ? Math.max(step * 1.75, d.bucketMs * 2) : 2 * MIN; // almost twice the pace of this sensor is a gap, a little late is not
     const gaps = [];
     for (let i = 1; i < t.length; i++) if (t[i] - t[i - 1] > quiet) gaps.push([t[i - 1], t[i]]);
     const fields = d.fields.filter(x => x.kind === 'number').map((x, i) => {
@@ -53,7 +56,7 @@
       return { ...x, v, lo, hi, n, avg: sum / n, min, max, last, spread: n ? hi[max] - lo[min] : 0, ink: x.color || `var(--s${(i % 8) + 1})` };
     }).filter(x => x.n);
     const spans = Object.values(d.prev ?? {})[0]?.map((x, i, a) => (i ? x[0] - a[i - 1][0] : 0)) ?? [];
-    return { ...d, t, step, quiet, gaps, fields, prevGap: Math.max(median(spans) * 4, median(spans) > 0 ? Math.min(2 * MIN, median(spans) * 20) : 2 * MIN) };
+    return { ...d, t, step, quiet, gaps, fields, prevGap: Math.max(pace(spans) * 4, pace(spans) > 0 ? Math.min(2 * MIN, pace(spans) * 20) : 2 * MIN) };
   });
   const asked = R.asked ?? { from: R.from, to: R.to };
   const show = { compare: true, side: true, together: true, reliability: true, rhythm: true, track: true, readings: true, ...R.show };

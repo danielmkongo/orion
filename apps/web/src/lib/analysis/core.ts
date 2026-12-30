@@ -1,4 +1,4 @@
-import { quietAfter } from '@/components/charts/time';
+import { bridgeAfter } from '@/components/charts/time';
 import { TooLittle, type Series } from './types';
 
 export type Nums = ArrayLike<number>;
@@ -29,13 +29,13 @@ export function moments(v: Nums): Moments {
 
 /** Stretches without a gap, as [first, after last]. For fast samples one missing sample already splits. */
 export function stretches(s: Pick<Series, 't' | 'step' | 'fast' | 'bucketMs'>): Array<[number, number]> {
-  const limit = s.fast ? s.step * 1.5 : quietAfter(s.step, s.bucketMs), out: Array<[number, number]> = [];
+  const limit = s.fast ? s.step * 1.5 : bridgeAfter(s.step, s.bucketMs), out: Array<[number, number]> = [];
   let a = 0;
   for (let i = 1; i < s.t.length; i++) if (s.t[i] - s.t[i - 1] > limit) { out.push([a, i]); a = i; }
   if (s.t.length) out.push([a, s.t.length]);
   return out;
 }
-export const gapLimit = (s: Pick<Series, 'step' | 'fast' | 'bucketMs'>) => (s.fast ? s.step * 1.5 : quietAfter(s.step, s.bucketMs));
+export const gapLimit = (s: Pick<Series, 'step' | 'fast' | 'bucketMs'>) => (s.fast ? s.step * 1.5 : bridgeAfter(s.step, s.bucketMs));
 
 /** The share of time each reading stands for, in ms. Silence is given to nobody. */
 export function holds(s: Series): Float64Array {

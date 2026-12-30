@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore, type PointerEvent } from 'reac
 import { useQuery } from '@tanstack/react-query';
 import { telemetryApi } from '@/api/telemetry';
 import { useWidth } from '@/components/charts/LineChart';
-import { DAY, dtf, exactly, formatDuration, formatMoment } from '@/components/charts/time';
+import { DAY, dtf, exactly, formatDuration, formatMoment, paceOf } from '@/components/charts/time';
 import type { TimeLine } from './Timeline';
 import type { TileStore } from './tiles';
 import type { TimeView } from './view';
@@ -50,7 +50,7 @@ export function Overview({ line, store, view, min, tz }: { line?: TimeLine; stor
 
   const pts = line ? data?.series[line.field] ?? [] : [];
   let lo = Infinity, hi = -Infinity; for (const p of pts) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
-  let d = '', last = 0; const quiet = Math.max((data?.bucketMs ?? 0) * 2.5, span / 60);
+  let d = '', last = 0; const quiet = Math.max((data?.bucketMs ?? 0) * 2.5, span / 60, paceOf(pts.slice(1).map((p, i) => p[0] - pts[i][0]).sort((a, b) => a - b)) * 4);
   for (const p of pts) { d += `${last && p[0] - last < quiet ? 'L' : 'M'}${(((p[0] - min) / span) * width).toFixed(1)} ${(30 - ((p[1] - lo) / (hi - lo || 1)) * 24).toFixed(1)}`; last = p[0]; }
   const day = (t: number) => dtf(tz, { day: 'numeric', month: 'short', ...(span > 300 * DAY ? { year: 'numeric' } : {}) }).format(t);
   return (
