@@ -7,6 +7,7 @@ import apiClient from '@/api/client';
 import { useSocket } from '@/hooks/useSocket';
 import { useFmtTs } from '@/lib/use-fmt-ts';
 import { reportLink } from '@/lib/report-link';
+import { Working } from '@/components/Working';
 import { answers } from './answers';
 import { fieldColors } from './colors';
 import { LineChart, type ChartMarker, type ChartSeries } from './LineChart';
@@ -235,8 +236,14 @@ export function TelemetryExplorer({
 
   const readings = series.reduce((n, s) => n + s.data.length, 0);
   const nothing = !!data && readings === 0;
+  // Weeks before the first reading would squeeze the data into a corner, so the graph starts where the readings do.
+  const first = useMemo(() => {
+    if (!data || compare || data.to - data.from <= DAY) return null;
+    let t = Infinity; for (const s of series) if (s.data.length) t = Math.min(t, +new Date(s.data[0].ts));
+    return Number.isFinite(t) && t - data.from > (data.to - data.from) * 0.08 ? t : null;
+  }, [data, series, compare]);
   const chart = data && !nothing && {
-    from: data.from, to: data.to, bucketMs: data.bucketMs, displayTz: tz, showArea, markers,
+    from: first == null ? data.from : Math.max(data.from, first - (data.to - first) * 0.02), to: data.to, bucketMs: data.bucketMs, displayTz: tz, showArea, markers,
     onZoom: (from: number, to: number) => { setBefore(b => b ?? range); go({ id: 'custom', from, to }); },
     onReset: () => (before ? zoomOut() : back()),
   };
@@ -296,6 +303,7 @@ export function TelemetryExplorer({
       )}
 
       <div className={`explorer-plot ${isPlaceholderData ? 'is-loading' : ''}`} style={{ minHeight: height, position: 'relative' }}>
+        {(isPlaceholderData || isPending && !!deviceId && fields.length > 0) && !isError && <Working key={JSON.stringify(range)} title="Loading the graph" />}
         {before && <button type="button" className="btn btn-sm btn-primary chart-reset" onClick={zoomOut}><ZoomOut size={13} /> Zoom out</button>}
         {isError ? (
           <div className="explorer-empty" style={{ height }}>
@@ -327,6 +335,7 @@ export function TelemetryExplorer({
         ) : <LineChart {...chart} series={series} height={height} normalize={normalize} focus={inFront < 0 ? null : inFront} />)}
       </div>
 
+      {first != null && !nothing && <p className="explorer-flat">The first reading in this period is from {formatMoment(first, tz)}, so the graph starts there.</p>}
       {flat && !nothing && (
         <p className="explorer-flat">
           {flat.length > 1 ? `${flat.slice(0, -1).join(', ')} and ${flat[flat.length - 1]} look` : `${flat[0]} looks`} flat because everything shares one scale.{' '}

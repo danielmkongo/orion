@@ -44,7 +44,7 @@ export function usable(kind: PhraseKind, line: unknown): line is string {
   const p = book[kind], bare = line.replace(/\{[^}]*\}/g, '');
   return slots(line) === slots(p.lines[0]) && !/[\d!<>*_`[\]\n—]|https?:/.test(bare) && !/[{}]/.test(bare) && /[.?]$/.test(line) && !p.not?.test(bare)
     // Names can be plural, so nothing may agree with them; and counts already say "4 times".
-    && !/\{parameter\} (is|was|has|does|tends|stays|seems)\b|\{count\} (times?|devices?|occasions?|have|has|are|is)\b|\b(at|on|around) \{time\}|highest \{parameter\} was/i.test(line)
+    && !/\{parameter\} (is|was|has|does|tends|stays|seems)\b|\{count\} (times?|devices?|occasions?|have|has|are|is)\b|\b(at|on|around|since|from|until|by|before|after|in) \{time\}|highest \{parameter\} was/i.test(line)
     && !/\b(because|due to|caused|thanks to|probably|today|yesterday|tonight|last night)\b/i.test(bare);
 }
 

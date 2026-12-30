@@ -44,6 +44,7 @@ describe('privacy', () => {
   });
   it('accepts its own lines and refuses ones that claim more', () => {
     for (const [k, p] of Object.entries(PHRASES)) for (const l of p.lines) expect(usable(k as PhraseKind, l), l).toBe(true);
+    expect(usable('silence', 'No signals received for {duration} since {time}.')).toBe(false); // it read "since on Friday"
     for (const bad of ['{parameter} fell to {value} {time}, lowest in {duration}.', '{parameter} hit {value} {time} because of rain, over {duration}.', '{parameter} hit {value} {time}.', '{parameter} hit {value} {time}, best in 30 {duration}.', '{parameter} hit {value} {time} {duration} {device}.']) expect(usable('record_high', bad), bad).toBe(false);
   });
   it('sends stand-ins to the code writer and puts the real values back', () => {

@@ -8,9 +8,9 @@ import { orgApi } from '@/api/auth';
 import { devicesApi } from '@/api/devices';
 import { RangePicker } from '@/components/charts/TelemetryExplorer';
 import { DAY, preset, resolveRange, type TimeRange } from '@/components/charts/time';
-import { MAX_DEVICES, fonts, loadReport, pickFields, reportHtml, toPng, type Graphs, type ReportData, type Sections } from '@/export/build';
-import { PairPicker, type PairOption } from '@/components/reports/PairPicker';
-import { cleanPairs, rankPairs, type Pair, type PairMode } from '@/export/links';
+import { MAX_DEVICES, dataWindow, fonts, loadReport, pickFields, reportHtml, toPng, type Graphs, type Progress, type ReportData, type Sections } from '@/export/build';
+import { Working } from '@/components/Working';
+import { MAX_PAIRS, cleanPairs, linkSection, nextPair, rankPairs, type Pair, type PairMode } from '@/export/links';
 import { useFmtTs } from '@/lib/use-fmt-ts';
 import { saveBlob } from '@/lib/utils';
 import { useUIStore } from '@/store/ui.store';
@@ -70,6 +70,8 @@ export function ReportsPage() {
   const [saved, setSaved] = useState(readSaved);
   const [find, setFind] = useState('');
   const [busy, setBusy] = useState('');
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [drawnHtml, setDrawnHtml] = useState('');
   const frame = useRef<HTMLIFrameElement>(null);
   const change = (next: Partial<Setup>) => setSetup(s => ({ ...s, ...next }));
 
@@ -91,7 +93,7 @@ export function ReportsPage() {
   const chosen = useDeferredValue(setup.devices);
   const loaded = useQuery({
     queryKey: ['report', chosen, from, to, tz, setup.show.compare],
-    queryFn: () => loadReport({ deviceIds: chosen, from, to, tz, compare: setup.show.compare }),
+    queryFn: ({ signal }) => loadReport({ deviceIds: chosen, from, to, tz, compare: setup.show.compare }, { signal, onProgress: setProgress }),
     enabled: chosen.length > 0, staleTime: Infinity, gcTime: 60_000, retry: 1,
     placeholderData: previous => previous,
   });
@@ -104,33 +106,57 @@ export function ReportsPage() {
     for (const d of loaded.data?.devices ?? []) for (const f of d.fields) if (!all.has(f.key)) all.set(f.key, f.label);
     return [...all];
   }, [loaded.data]);
-  const report = useMemo<ReportData | null>(() => {
+  // Everything but the pairs: those change inside the preview without drawing it again.
+  const base = useMemo<ReportData | null>(() => {
     if (!loaded.data?.devices.length || setup.fields[0] === NO_FIELD) return null;
     const keep = setup.fields.filter(k => parameters.some(([key]) => key === k));
     const story = loaded.data.story;
     return {
-      title: shownTitle, note: note.trim(), org: org?.name ?? '', tz, from: loaded.data.devices[0].from, to: loaded.data.devices[0].to, show: setup.show, graphs: setup.graphs, pairMode: setup.pairMode, pairs: setup.pairs,
+      title: shownTitle, note: note.trim(), org: org?.name ?? '', tz, from: loaded.data.devices[0].from, to: loaded.data.devices[0].to, show: setup.show, graphs: setup.graphs,
       devices: loaded.data.devices.map(d => pickFields(d, keep)),
       story: story && keep.length ? { ...story, highlights: story.highlights.filter(h => !h.field || keep.includes(h.field)) } : story,
     };
-  }, [loaded.data, shownTitle, note, org?.name, tz, setup.show, setup.graphs, setup.pairMode, setup.pairs, setup.fields, parameters]);
-  const html = useMemo(() => (report ? reportHtml(report, { preview: true, dark, still }) : ''), [report, dark, still]);
+  }, [loaded.data, shownTitle, note, org?.name, tz, setup.show, setup.graphs, setup.fields, parameters]);
+  const report = useMemo<ReportData | null>(() => base && { ...base, pairMode: setup.pairMode, pairs: setup.pairs }, [base, setup.pairMode, setup.pairs]);
+  const pairsNow = useRef(setup); pairsNow.current = setup;
+  const html = useMemo(() => (base ? reportHtml({ ...base, pairMode: pairsNow.current.pairMode, pairs: pairsNow.current.pairs }, { preview: true, dark, still }) : ''), [base, dark, still]);
   const picked = parameters.map(([key]) => key).filter(k => setup.fields.includes(k));
   const measuring = setup.fields[0] === NO_FIELD ? [] : picked.length ? picked : parameters.map(([key]) => key);
-  // Only numbers can be compared. Parameters that share a name also show the name the device uses.
-  const comparable = useMemo<PairOption[]>(() => {
-    const numbers = new Set((loaded.data?.devices ?? []).flatMap(d => d.fields.filter(f => f.kind === 'number').map(f => f.key)));
-    const list = parameters.filter(([key]) => numbers.has(key));
-    return list.map(([key, label]) => ({ key, label: list.filter(o => o[1] === label).length > 1 ? `${label} (${key})` : label }));
-  }, [loaded.data, parameters]);
-  const suggestion = useMemo<Pair | undefined>(() => {
-    if (!setup.show.together || setup.pairMode !== 'mine' && setup.pairs.length) return undefined;
-    for (const d of report?.devices ?? []) { const top = rankPairs(d).pairs[0]; if (top) return [top.a.key, top.b.key]; }
-    return undefined;
-  }, [report, setup.show.together, setup.pairMode, setup.pairs.length]);
-  const sentBoth = (p: Pair) => (loaded.data?.devices ?? []).some(d => p.every(k => d.fields.some(f => f.key === k && f.kind === 'number')));
-  const held = setup.show.together && setup.pairMode === 'mine' ? setup.pairs.filter(p => p.some(k => comparable.some(o => o.key === k) && !measuring.includes(k))).length : 0;
+  // Pairs that no device in this report can show, so the preview has nowhere to change them.
+  const held = !setup.show.together || setup.pairMode !== 'mine' || !base ? []
+    : setup.pairs.filter(p => !base.devices.some(d => p.every(k => d.fields.some(f => f.key === k && f.kind === 'number'))));
+  const bringBack = held.flat().filter(k => parameters.some(([key]) => key === k) && !measuring.includes(k));
+
+  // The pairs are chosen in the preview itself. It says what was chosen; the answer is calculated here and put in place.
+  const added = useRef('');
+  useEffect(() => {
+    if (!base?.show.together || drawnHtml !== html) return;
+    frame.current?.contentWindow?.postMessage({
+      orion: 'links', edit: { mode: setup.pairMode, pairs: setup.pairs, max: MAX_PAIRS, added: added.current },
+      links: Object.fromEntries(base.devices.map(d => [d.device.id, linkSection(d, setup.pairMode, setup.pairs)])),
+    }, '*');
+    added.current = '';
+  }, [base, html, drawnHtml, setup.pairMode, setup.pairs]);
+  useEffect(() => {
+    const hear = (e: MessageEvent) => {
+      if (!frame.current || e.source !== frame.current.contentWindow || e.data?.orion !== 'pairs') return;
+      if (e.data.mode !== 'mine') return change({ pairMode: 'auto', pairs: [] });
+      const pairs = cleanPairs(e.data.pairs), d = e.data.add ? base?.devices.find(x => x.device.id === e.data.device) : undefined;
+      if (d) {
+        const top = rankPairs(d).pairs.find(p => nextPair([p.a.key, p.b.key], pairs));
+        const next = nextPair(d.fields.filter(f => f.kind === 'number').map(f => f.key), pairs, top && [top.a.key, top.b.key]);
+        if (next && pairs.length < MAX_PAIRS) { pairs.push(next); added.current = d.device.id; }
+      }
+      change({ pairMode: 'mine', pairs });
+    };
+    addEventListener('message', hear); return () => removeEventListener('message', hear);
+  }, [base]);
   const updating = loaded.isFetching || !!busy;
+  const drawing = !!html && drawnHtml !== html;
+  const steps = loaded.isFetching && progress ? [
+    { name: progress.devices > 1 ? `Readings, ${progress.read} of ${progress.devices} devices` : 'Readings', done: progress.read === progress.devices },
+    { name: 'What stood out', done: progress.story }, { name: 'Drawing the pages', done: false },
+  ] : [];
   const total = report?.devices.reduce((n, d) => n + d.total, 0) ?? 0;
 
   const ask = (message: object) => frame.current?.contentWindow?.postMessage(message, '*');
@@ -147,7 +173,15 @@ export function ReportsPage() {
   const file = `${slug(title)} ${new Date().toISOString().slice(0, 10)}`;
   const JOBS: Record<string, () => Promise<unknown> | unknown> = {
     html: async () => saveBlob(new Blob([reportHtml(report!, { preview: false, dark, faces: await fonts() })], { type: 'text/html' }), `${file}.html`),
-    pdf: () => ask({ orion: 'print' }),
+    pdf: async () => {
+      toast('In the print window, choose Save as PDF as the destination.', { duration: 8000 });
+      await new Promise<void>(done => {
+        const stop = () => { clearTimeout(late); removeEventListener('message', hear); done(); };
+        const hear = (e: MessageEvent) => { if (e.source === frame.current?.contentWindow && e.data?.orion === 'printed') stop(); };
+        const late = setTimeout(stop, 120_000);
+        addEventListener('message', hear); setTimeout(() => ask({ orion: 'print' }), 60);
+      });
+    },
     xlsx: async () => saveBlob(await (await import('@/export/workbook')).makeWorkbook(report!), `${file}.xlsx`),
     png: async () => saveBlob(await toPng(await drawn(String(Date.now()), await fonts())), `${file}.png`),
     csv: async () => {
@@ -212,7 +246,9 @@ export function ReportsPage() {
                   change({ fields: !next.length ? [NO_FIELD] : next.length === parameters.length ? [] : next });
                 }}>{label}</button>); })}
               </div>
-              {held > 0 && <p className="rep-held" role="status">{held === 1 ? 'One of your pairs uses' : `${held} of your pairs use`} a parameter that is not selected, so {held === 1 ? 'it is' : 'they are'} not in the report. See What moves together.</p>}
+              {held.length > 0 && <p className="rep-held" role="status">{held.length === 1 ? 'One of your pairs is' : `${held.length} of your pairs are`} not in the report, because {bringBack.length ? 'a measurement is not selected' : 'no chosen device sent both measurements in this period'}.{' '}
+                {bringBack.length > 0 && <><button type="button" className="over-link" onClick={() => { const next = [...new Set([...measuring, ...bringBack])]; change({ fields: next.length === parameters.length ? [] : next }); }}>Select it again</button> or </>}
+                <button type="button" className="over-link" onClick={() => change({ pairs: setup.pairs.filter(p => !held.includes(p)) })}>{bringBack.length ? 'remove' : 'Remove'} {held.length === 1 ? 'the pair' : 'them'}</button></p>}
             </fieldset>}
 
             <fieldset><legend>Graphs</legend>
@@ -232,8 +268,7 @@ export function ReportsPage() {
 
             <fieldset><legend>Include</legend><div className="rep-parts">
               {SECTIONS.map(([key, name, about]) => <Fragment key={key}><label><input type="checkbox" checked={setup.show[key]} onChange={() => change({ show: { ...setup.show, [key]: !setup.show[key] } })} /><span>{name}<small>{about}</small></span></label>
-                {key === 'together' && setup.show.together && <PairPicker mode={setup.pairMode} pairs={setup.pairs} options={comparable} measuring={measuring} suggestion={suggestion} shared={sentBoth}
-                  onChange={change} onSelect={keys => { const next = [...measuring, ...keys]; change({ fields: next.length === parameters.length ? [] : next }); }} />}
+                {key === 'together' && setup.show.together && base && <button type="button" className="over-link rep-jump" onClick={() => { frame.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); ask({ orion: 'show', part: 'links' }); }}>Choose the pairs in the report</button>}
               </Fragment>)}
             </div></fieldset>
 
@@ -242,19 +277,21 @@ export function ReportsPage() {
 
           <section className="rep-paper">
             <div className="rep-take">
-              <button type="button" className="rep-main" disabled={!report || updating} onClick={() => take('html')}>
+              <button type="button" className="rep-main" disabled={!report || updating || drawing} onClick={() => take('html')}>
                 {busy === 'html' ? <Loader2 size={18} className="animate-spin" /> : <FileDown size={18} />}<span><b>Living report</b><small>Interactive web file. Press Play, even offline</small></span>
               </button>
-              {take5.map(([id, name, about, Icon]) => <button key={id} type="button" disabled={!report || updating} onClick={() => take(id)}>
+              {take5.map(([id, name, about, Icon]) => <button key={id} type="button" disabled={!report || updating || drawing} onClick={() => take(id)}>
                 {busy === id ? <Loader2 size={16} className="animate-spin" /> : <Icon size={16} />}<span><b>{name}</b><small>{about}</small></span>
               </button>)}
             </div>
-            <div className={`rep-frame ${loaded.isFetching ? 'is-loading' : ''}`} aria-busy={loaded.isFetching}>
-              {loaded.isError ? <div className="explorer-empty"><strong>The report could not be made</strong><button className="btn btn-sm" onClick={() => loaded.refetch()}>Try again</button></div>
-                : html ? <iframe ref={frame} title={`Preview of ${title}`} srcDoc={html} sandbox="allow-scripts allow-modals allow-downloads" />
-                  : <div className="explorer-empty">{setup.fields[0] === NO_FIELD && loaded.data ? <span>Choose at least one measurement</span> : setup.devices.length ? <><Loader2 size={18} className="animate-spin" /><span>Reading the data</span></> : <span>Choose a device</span>}</div>}
+            <div className={`rep-frame ${loaded.isFetching || drawing ? 'is-loading' : ''}`} aria-busy={loaded.isFetching || drawing}>
+              {(loaded.isFetching || drawing) && <Working key={[...chosen, from, to].join()} title={loaded.isFetching ? 'Making your report' : 'Drawing your report'} steps={steps} />}
+              {busy === 'pdf' && !drawing && <Working title="Preparing the PDF" note="A long report takes a little while. The print window opens by itself." />}
+              {loaded.isError ? <div className="explorer-empty"><strong>The report could not be made</strong><span>If the period is very long, a shorter one or fewer devices may work.</span><button className="btn btn-sm" onClick={() => loaded.refetch()}>Try again</button></div>
+                : html ? <iframe ref={frame} title={`Preview of ${title}`} srcDoc={html} onLoad={() => setDrawnHtml(html)} sandbox="allow-scripts allow-modals allow-downloads" />
+                  : <div className="explorer-empty">{setup.fields[0] === NO_FIELD && loaded.data ? <span>Choose at least one measurement</span> : setup.devices.length ? null : <span>Choose a device</span>}</div>}
             </div>
-            {report && <p className="rep-foot">{report.devices.some(d => d.bucketMs) ? `${total.toLocaleString()} readings, grouped to keep the file light. Every low and high is kept, and the CSV has each single reading.` : `${total.toLocaleString()} readings, all inside the file.`} {to - from > 85 * DAY && 'Readings are kept for 90 days.'}</p>}
+            {report && <p className="rep-foot">{report.devices.some(d => d.bucketMs) ? `${total.toLocaleString()} readings, grouped to keep the file light. Every low and high is kept, and the CSV has each single reading.` : `${total.toLocaleString()} readings, all inside the file.`}</p>}
           </section>
         </div>
       )}

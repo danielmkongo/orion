@@ -55,8 +55,9 @@
     const spans = Object.values(d.prev ?? {})[0]?.map((x, i, a) => (i ? x[0] - a[i - 1][0] : 0)) ?? [];
     return { ...d, t, quiet, gaps, fields, prevGap: Math.max(median(spans) * 4, 2 * MIN) };
   });
+  const asked = R.asked ?? { from: R.from, to: R.to };
   const show = { compare: true, side: true, together: true, reliability: true, rhythm: true, track: true, readings: true, ...R.show };
-  let view = { from: R.from, to: R.to }, head = R.to, playing = false;
+  let view = { from: R.from, to: R.to }, head = Math.min(R.to, devices.reduce((m, d) => Math.max(m, d.t[d.t.length - 1] ?? 0), 0) || R.to), playing = false;
 
   /* ── charts ── */
   const STEPS = [MIN, 5 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 90 * DAY];
@@ -167,19 +168,21 @@
   }
 
   /* ── daily rhythm: one row per day, one cell per hour ── */
+  const WEEKS = 62; // days; from here on one row is a week
   function rhythm(d, fd) {
     const cells = new Map(); let lo = Infinity, hi = -Infinity;
     const off = offset(R.from);
-    d.t.forEach((t, i) => { if (fd.v[i] == null) return; const w = t + off, k = Math.floor(w / HOUR); const c = cells.get(k) ?? { s: 0, n: 0 }; c.s += fd.v[i]; c.n++; cells.set(k, c); });
+    const d0 = Math.floor((R.from + off) / DAY), d1 = Math.floor((R.to + off) / DAY), per = d1 - d0 >= WEEKS ? 7 : 1, rows = Math.ceil((d1 - d0 + 1) / per);
+    d.t.forEach((t, i) => { if (fd.v[i] == null) return; const w = t + off, k = Math.floor((Math.floor(w / DAY) - d0) / per) * 24 + Math.floor((((w % DAY) + DAY) % DAY) / HOUR); const c = cells.get(k) ?? { s: 0, n: 0 }; c.s += fd.v[i]; c.n++; cells.set(k, c); });
     for (const c of cells.values()) { lo = Math.min(lo, c.s / c.n); hi = Math.max(hi, c.s / c.n); }
-    const d0 = Math.floor((R.from + off) / DAY), d1 = Math.floor((R.to + off) / DAY), rows = d1 - d0 + 1, rh = rows > 40 ? 8 : rows > 16 ? 14 : 22, cw = 18.5;
+    const rh = rows > 40 ? 8 : rows > 16 ? 14 : 22, cw = 18.5;
     let out = '';
     for (const x of [0, 6, 12, 18]) out += `<text x="${58 + x * cw}" y="11">${String(x).padStart(2, '0')}:00</text>`;
     for (let r = 0; r < rows; r++) {
-      if (r % Math.ceil(14 / rh) === 0) out += `<text x="50" y="${20 + r * rh + rh / 2 + 4}" text-anchor="end">${esc(day((d0 + r) * DAY - off + 12 * HOUR))}</text>`;
+      if (r % Math.ceil(14 / rh) === 0) out += `<text x="50" y="${20 + r * rh + rh / 2 + 4}" text-anchor="end">${esc(day((d0 + r * per) * DAY - off + 12 * HOUR))}</text>`;
       for (let x = 0; x < 24; x++) {
-        const c = cells.get((d0 + r) * 24 + x), v = c && c.s / c.n;
-        out += `<rect x="${58 + x * cw}" y="${20 + r * rh}" width="${cw - 1.5}" height="${rh - 1.5}" fill="${c ? fd.ink : 'var(--soft)'}" fill-opacity="${c ? (0.1 + 0.9 * (hi > lo ? (v - lo) / (hi - lo) : 0.5)).toFixed(2) : 1}">${c ? `<title>${esc(moment(((d0 + r) * 24 + x) * HOUR - off))}: ${value(v, hi - lo)} ${esc(fd.unit)}</title>` : ''}</rect>`;
+        const c = cells.get(r * 24 + x), v = c && c.s / c.n;
+        out += `<rect x="${58 + x * cw}" y="${20 + r * rh}" width="${cw - 1.5}" height="${rh - 1.5}" fill="${c ? fd.ink : 'var(--soft)'}" fill-opacity="${c ? (0.1 + 0.9 * (hi > lo ? (v - lo) / (hi - lo) : 0.5)).toFixed(2) : 1}">${c ? `<title>${esc(per > 1 ? `Week from ${day((d0 + r * per) * DAY - off + 12 * HOUR)}, ${String(x).padStart(2, '0')}:00` : moment(((d0 + r) * 24 + x) * HOUR - off))}: ${value(v, hi - lo)} ${esc(fd.unit)}</title>` : ''}</rect>`;
       }
     }
     const s = svg(58 + 24 * cw, 22 + rows * rh, out); s.removeAttribute('height'); return s;
@@ -187,7 +190,8 @@
 
   /* ── who was reporting when ── */
   function reliability() {
-    const cell = Math.max(HOUR, ...devices.map(d => d.bucketMs), (R.to - R.from) / 120), n = Math.max(1, Math.ceil((R.to - R.from) / cell)), W = 760, rh = 26, cw = (W - 260) / n;
+    const end = asked.to; // silence at the end counts, even where the graphs stop earlier
+    const cell = Math.max(HOUR, ...devices.map(d => d.bucketMs), (end - R.from) / 120), n = Math.max(1, Math.ceil((end - R.from) / cell)), W = 760, rh = 26, cw = (W - 260) / n;
     let out = ''; const score = [];
     devices.forEach((d, r) => {
       const heard = new Set(d.t.map(t => Math.min(n - 1, Math.floor((t - R.from) / cell)))), first = Math.max(0, Math.min(n - 1, Math.floor((Math.min(d.device.since, d.t[0] ?? Infinity) - R.from) / cell))), y = 4 + r * rh;
@@ -196,7 +200,7 @@
       for (let i = first; i < n; i++) out += `<rect x="${(180 + i * cw).toFixed(1)}" y="${y}" width="${Math.max(0.6, cw - (cw > 4 ? 1 : 0)).toFixed(1)}" height="19" fill="var(--${heard.has(i) ? 'ink' : 'soft'})" ${heard.has(i) ? 'fill-opacity=".72"' : ''}><title>${esc(moment(R.from + i * cell))}: ${heard.has(i) ? 'reporting' : 'silent'}</title></rect>`;
       out += `<text x="${W}" y="${y + 14}" text-anchor="end" style="font-size:13px;fill:var(--ink)">${pct >= 99.95 ? 100 : pct.toFixed(1)}%</text>`;
     });
-    const H = 8 + devices.length * rh, s = svg(W, H + 14, `${out}<text x="180" y="${H + 10}">${esc(moment(R.from))}</text><text x="${W - 80}" y="${H + 10}" text-anchor="end">${esc(moment(R.to))}</text>`); s.removeAttribute('height'); s.style.minWidth = '560px';
+    const H = 8 + devices.length * rh, s = svg(W, H + 14, `${out}<text x="180" y="${H + 10}">${esc(moment(R.from))}</text><text x="${W - 80}" y="${H + 10}" text-anchor="end">${esc(moment(end))}</text>`); s.removeAttribute('height'); s.style.minWidth = '560px';
     return h('section', { class: 'part' }, h('h2', { text: devices.length > 1 ? 'Who was reporting' : 'When it was reporting' }), h('p', { class: 'dim', text: `Each block is ${long(cell)}. Dark means at least one reading arrived; the figure is the share of blocks with data.` }), h('div', { class: 'scroll' }, s));
   }
 
@@ -225,12 +229,48 @@
     const s = svg(W, H, `${out}<text x="${W - 20}" y="${H - 6}" text-anchor="end">${esc(a.label)}${a.unit ? ` (${esc(a.unit)})` : ''} →</text><text x="52" y="${H - 6}">↑ ${esc(b.label)}${b.unit ? ` (${esc(b.unit)})` : ''}</text>`); s.removeAttribute('height');
     return s;
   }
+  let edit = null; // only Orion's own preview sets this: { mode, pairs, max }
+  const same = (p, q) => (p[0] === q[0] && p[1] === q[1]) || (p[0] === q[1] && p[1] === q[0]);
   function links(d) {
-    return h('div', { class: 'links' }, h('h3', { text: 'What moves together' }), h('p', { class: 'dim', text: d.links.note }),
-      d.links.cards.length > 0 && h('div', { class: 'pair' }, d.links.cards.map(c => {
+    const cards = d.links?.cards ?? [], can = edit && d.fields.length > 1;
+    return h('div', { class: 'links' }, h('h3', { text: 'What moves together' }), h('p', { class: 'dim', text: d.links?.note ?? 'No pairs chosen. Add one, or let Orion choose.' }),
+      can && h('p', { class: 'screen tip', text: `Click a name to compare something else.${edit.mode === 'mine' && devices.length > 1 ? ' Your pairs are used for every device in this report.' : ''}` }),
+      cards.length > 0 && h('div', { class: 'pair' }, cards.map((c, i) => {
         const a = d.fields.find(x => x.key === c.a), b = d.fields.find(x => x.key === c.b);
-        return h('div', {}, c.tag && h('small', { class: 'tag', text: c.tag }), h('h3', { text: c.title }), h('p', { class: 'dim', text: c.text }), c.plot && a?.spread > 0 && b?.spread > 0 && scatter(d, a, b));
-      })));
+        return h('div', {}, c.tag && h('small', { class: 'tag', text: c.tag }), can && chooser(d, cards, c, i), h('h3', { class: can ? 'paper-only' : null, text: c.title }), h('p', { class: 'dim', text: c.text }), c.plot && a?.spread > 0 && b?.spread > 0 && scatter(d, a, b));
+      })),
+      can && h('div', { class: 'screen tools' },
+        h('button', { type: 'button', 'data-k': 'add', disabled: listed(cards).length >= edit.max || cards.length >= d.fields.length * (d.fields.length - 1) / 2, onclick: () => tell(d, listed(cards), true), text: '+ Add a pair' }),
+        edit.mode === 'mine' && h('button', { type: 'button', 'data-k': 'auto', onclick: () => parent.postMessage({ orion: 'pairs', mode: 'auto' }, '*'), text: 'Let Orion choose' }),
+        listed(cards).length >= edit.max && h('small', { class: 'dim', text: `${edit.max} pairs is the most a report can hold.` })));
+  }
+  /** The pairs being edited: the chosen ones, or, until something is chosen, the ones Orion shows on this device. */
+  const listed = cards => (edit.mode === 'mine' ? edit.pairs : cards.map(c => [c.a, c.b]));
+  const tell = (d, pairs, add) => parent.postMessage({ orion: 'pairs', mode: 'mine', pairs, add: !!add, device: d.device.id }, '*');
+  function chooser(d, cards, c, i) {
+    const list = listed(cards), at = list.findIndex(p => same(p, [c.a, c.b]));
+    const name = x => (d.fields.some(o => o !== x && o.label === x.label) ? `${x.label} (${x.key})` : x.label);
+    const side = n => {
+      const now = [c.a, c.b][n], other = [c.a, c.b][1 - n];
+      const pick = h('select', { 'data-k': `${i}.${n}`, 'aria-label': `Pair ${i + 1}, ${n ? 'second' : 'first'} measurement`, onchange: () => tell(d, list.map((p, k) => (k !== at ? p : n ? [c.a, pick.value] : [pick.value, c.b]))) },
+        d.fields.map(x => h('option', { value: x.key, selected: x.key === now, disabled: x.key !== now && (x.key === other || list.some((p, k) => k !== at && same(p, [x.key, other]))), text: name(x) })));
+      return pick;
+    };
+    return h('div', { class: 'choose screen' }, side(0), h('span', { text: 'and' }), side(1),
+      h('button', { type: 'button', 'data-k': `${i}.x`, 'aria-label': `Remove ${c.title}`, title: 'Remove this pair', onclick: () => tell(d, list.filter((_, k) => k !== at)), text: '×' }));
+  }
+  /** New pairs from Orion, put in place without redrawing the page, so nothing jumps. */
+  function relink(m) {
+    const more = edit && m.edit.pairs.length > edit.pairs.length && m.edit.added;
+    edit = m.edit;
+    for (const d of devices) {
+      const old = document.querySelector(`#d${d.device.id} .links`); if (!old || !(d.device.id in m.links)) continue;
+      const k = old.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+      d.links = m.links[d.device.id];
+      const fresh = links(d); old.replaceWith(fresh);
+      if (more && m.edit.added === d.device.id) { const s = [...fresh.querySelectorAll('.choose')].pop(); s?.querySelector('select').focus({ preventScroll: true }); s?.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' }); }
+      else if (k) (fresh.querySelector(`[data-k="${k}"]`) ?? fresh.querySelector('[data-k="add"]'))?.focus({ preventScroll: true });
+    }
   }
 
   /* ── moments worth a look, worked out from the readings ── */
@@ -260,13 +300,22 @@
     h('button', { type: 'button', onclick: () => print(), text: 'Save as PDF' })));
 
   const main = h('main', {});
+  /** Says what the graphs leave out, so a shorter axis is never a surprise. */
+  function emptyEnds() {
+    const head = R.from > asked.from, tail = R.to < asked.to; if (!head && !tail) return '';
+    const times = devices.flatMap(d => (d.t.length ? [d.t[0], d.t[d.t.length - 1]] : [])).concat(devices.flatMap(d => (d.track.length ? [d.track[0][0], d.track[d.track.length - 1][0]] : [])));
+    const first = moment(Math.min(...times)), last = moment(Math.max(...times));
+    return head && tail ? `Readings run from ${first} to ${last}. The graphs show that part, and leave out the empty time around it.`
+      : head ? `The first reading in this period is from ${first}, so the graphs start there.` : `The last reading arrived ${last}, so the graphs end there.`;
+  }
   const story = R.story;
   main.append(h('section', { class: 'cover' },
-    h('p', { class: 'dim', text: `${R.title}. ${day(R.from)} ${clock(R.from)} to ${day(R.to)} ${clock(R.to)}` }),
+    h('p', { class: 'dim', text: `${R.title}. ${day(asked.from)} ${clock(asked.from)} to ${day(asked.to)} ${clock(asked.to)}` }),
     h('h1', { class: (story?.headline || R.headline).length > 62 ? 'long' : null, text: story?.headline || R.headline }),
     h('p', { class: 'lede', text: story?.summary || R.summary }),
     R.note && h('p', { class: 'lede note', text: R.note }),
     story?.advice && h('p', { class: 'advice', text: story.advice }),
+    emptyEnds() && h('p', { class: 'by dim', text: emptyEnds() }),
     story && h('p', { class: 'by dim', text: 'Written by Orion, calculated from these readings. They were not shared with any AI service.' }),
     momentList(story?.highlights?.length ? story.highlights.map(m => ({ ...m, told: !m.tone, text: devices.length > 1 ? `${m.device}: ${m.text}` : m.text })) : devices.length === 1 ? moments(devices[0]) : devices.flatMap(d => moments(d).filter(m => m.tone).slice(0, 2).map(m => ({ ...m, deviceId: d.device.id, text: `${d.device.name}: ${m.text}` }))).slice(0, 8), () => document.querySelector('.device'))));
 
@@ -310,11 +359,11 @@
       const label = () => { box.querySelector('.paper-only').textContent = `: ${d.fields[pick.value].label}`; };
       hold.append(rhythm(d, d.fields[0]));
       pick.style.cssText = 'background:var(--paper);border:1px solid var(--line);padding:3px 6px;font-size:13px;margin-left:8px';
-      box.append(h('h3', {}, 'Hour by hour', h('span', { class: 'paper-only' }), pick), h('p', { class: 'dim', text: 'Stronger colour means a higher average. Empty hours had no readings.' }), hold);
+      box.append(h('h3', {}, 'Hour by hour', h('span', { class: 'paper-only' }), pick), h('p', { class: 'dim', text: `${Math.floor((R.to + offset(R.from)) / DAY) - Math.floor((R.from + offset(R.from)) / DAY) >= WEEKS ? 'Each row is a week. ' : ''}Stronger colour means a higher average. Empty hours had no readings.` }), hold);
       label(); pair.append(box);
     }
     if (pair.children.length) sec.append(pair);
-    if (d.links) sec.append(links(d));
+    if (d.links || R.editable && show.together && d.fields.length > 1) sec.append(links(d));
     if (show.readings) sec.append(table(d));
   });
   const grouped = devices.some(d => d.bucketMs);
@@ -529,7 +578,10 @@
   // Orion's export window shows this page as a preview and asks it to print or to draw itself.
   addEventListener('message', e => {
     if (e.source !== parent || parent === window) return;
-    if (e.data?.orion === 'print') print();
+    // The page is drawn and its typefaces are in before the print window opens, so no sheet comes out empty.
+    if (e.data?.orion === 'print') Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 3000))]).then(() => requestAnimationFrame(() => setTimeout(() => { print(); parent.postMessage({ orion: 'printed' }, '*'); })));
+    if (e.data?.orion === 'show') document.querySelector('.links')?.scrollIntoView({ behavior: still ? 'auto' : 'smooth' });
+    if (e.data?.orion === 'links' && e.data.edit) relink(e.data);
     if (e.data?.orion === 'picture') parent.postMessage({ orion: 'picture', id: e.data.id, ...picture(!!e.data.dark, String(e.data.face ?? '')) }, '*');
   });
   if (parent !== window) parent.postMessage({ orion: 'ready' }, '*');

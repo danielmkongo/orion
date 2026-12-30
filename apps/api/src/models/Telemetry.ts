@@ -37,6 +37,5 @@ const TelemetrySchema = new Schema<ITelemetry>(
 
 TelemetrySchema.index({ deviceId: 1, timestamp: -1 });
 TelemetrySchema.index({ orgId: 1, timestamp: -1 });
-TelemetrySchema.index({ timestamp: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 90 }); // 90 day TTL default
 
 export const Telemetry = model<ITelemetry>('Telemetry', TelemetrySchema);

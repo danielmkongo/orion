@@ -612,6 +612,7 @@
   0%, 100% { opacity: 1; }
   50%       { opacity: 0.4; }
 }
+@keyframes working-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 @keyframes marker-glow {
   0%, 100% { box-shadow: 0 0 0 0 var(--glow-color, rgba(255,91,31,0.6)), 0 2px 8px rgba(0,0,0,0.35); }
   50%       { box-shadow: 0 0 0 8px var(--glow-color, rgba(255,91,31,0)), 0 4px 16px rgba(0,0,0,0.4); }
@@ -836,10 +837,10 @@
   .telemetry-devices { max-height: calc(100vh - 260px); overflow-y: auto; border-top: 1px solid hsl(var(--border)); }
   .telemetry-devices .map-row { padding: 10px 12px; }
   .telemetry-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); margin-bottom: 24px; border: solid hsl(var(--border)); border-width: 1px 0 0 1px; }
-  .telemetry-fields button { padding: 11px 14px; border: solid hsl(var(--border)); border-width: 0 1px 1px 0; background: hsl(var(--bg)); color: inherit; text-align: left; cursor: pointer; font: inherit; min-width: 0; }
+  .telemetry-fields button { padding: 11px 14px; border: solid hsl(var(--border)); border-width: 0 1px 1px 0; background: hsl(var(--bg)); color: inherit; text-align: left; cursor: pointer; font: inherit; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; }
   .telemetry-fields button:hover { background: hsl(var(--muted)); }
   .telemetry-fields button.is-on { background: hsl(var(--surface)); }
-  .telemetry-fields span { display: flex; align-items: center; gap: 7px; font-size: 12px; color: hsl(var(--muted-fg)); white-space: nowrap; overflow: hidden; }
+  .telemetry-fields span { display: flex; align-items: baseline; gap: 7px; font-size: 12px; line-height: 1.35; color: hsl(var(--muted-fg)); overflow-wrap: anywhere; }
   .telemetry-fields i { width: 9px; height: 9px; flex-shrink: 0; border: 1px solid hsl(var(--border-strong)); }
   .telemetry-fields b { display: block; margin-top: 3px; font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
   .telemetry-fields small { font-size: 11.5px; font-weight: 400; color: hsl(var(--muted-fg)); }
@@ -858,7 +859,21 @@
   .range-dates    { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .range-dates .input { width: 190px; height: 32px; font-size: 12px; }
   .explorer-plot  { transition: opacity 0.15s; }
-  .explorer-plot.is-loading { opacity: 0.45; }
+  .explorer-plot.is-loading > :not(.working) { opacity: 0.45; }
+  /* Waits a moment before showing, so quick loads do not flash. */
+  .working { position: absolute; inset: 0; z-index: 6; display: grid; place-items: center; padding: 16px; pointer-events: none; animation: orion-fade 0.2s 0.35s both; }
+  .working-card { width: min(330px, 100%); padding: 18px 20px; background: hsl(var(--bg)); border: 1px solid hsl(var(--border)); box-shadow: 0 14px 44px rgba(0,0,0,0.18); font-size: 13px; color: hsl(var(--fg)); }
+  .working-title { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 14.5px; }
+  .working-title b { font-weight: 500; flex: 1; }
+  .working-title svg { color: hsl(var(--primary)); flex: none; }
+  .working-title span, .working small { color: hsl(var(--muted-fg)); font-size: 12.5px; }
+  .working-bar { height: 3px; margin: 14px 0 0; overflow: hidden; background: hsl(var(--muted)); }
+  .working-bar i { display: block; width: 35%; height: 100%; background: hsl(var(--primary)); animation: working-slide 1.4s ease-in-out infinite; }
+  .working ul { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 7px; color: hsl(var(--muted-fg)); }
+  .working li { display: flex; align-items: center; gap: 9px; }
+  .working li.done { color: hsl(var(--fg)); }
+  .working li i { width: 7px; height: 7px; margin: 0 3px; border: 1px solid currentColor; border-radius: 50%; }
+  .working small { display: block; margin-top: 12px; line-height: 1.45; }
   .explorer-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; font-size: 13px; color: hsl(var(--muted-fg)); padding: 0 20px; }
   .explorer-empty strong { color: hsl(var(--fg)); font-weight: 500; }
   .explorer-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
@@ -1027,13 +1042,10 @@
   .rep-kinds button[aria-pressed='true'] { border-left-color: hsl(var(--primary)); }
   .rep-kinds b { font-size: 13.5px; font-weight: 500; }
   .rep-row-all { display: flex; gap: 6px; flex-wrap: wrap; }
-  .rep-row-all small, .rep-pairs small, .rep-held { font-size: 12px; color: hsl(var(--muted-fg)); }
+  .rep-row-all small, .rep-held { font-size: 12px; color: hsl(var(--muted-fg)); }
   .rep-row-all { align-items: center; }
   .rep-held { margin: 0; line-height: 1.45; }
-  .rep-pairs { display: grid; gap: 10px; justify-items: start; margin: 0 0 6px 21px; }
-  .rep-pair { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 8px; align-items: center; width: 100%; padding-top: 10px; border-top: 1px solid hsl(var(--border)); font-size: 12.5px; }
-  .rep-pair select { grid-column: 2; min-width: 0; padding: 5px 8px; font-size: 13px; }
-  .rep-pair p { grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 1.45; color: hsl(var(--warn)); }
+  .rep-jump { justify-self: start; margin: 0 0 6px 21px; font-size: 12.5px; text-align: left; }
   .rep-check { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
   .rep-chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .rep-chips button { padding: 4px 10px; border: 1px solid hsl(var(--border)); background: none; color: hsl(var(--muted-fg)); font-size: 12.5px; cursor: pointer; }
@@ -1049,7 +1061,7 @@
   .rep-take .rep-main { border-left: 0; background: hsl(var(--fg)); color: hsl(var(--bg)); }
   .rep-take .rep-main small { color: inherit; opacity: 0.75; }
   .rep-take .rep-main:hover:not(:disabled) { background: hsl(var(--primary)); color: #0b0b0a; }
-  .rep-frame { height: max(520px, calc(100vh - 210px)); border: 1px solid hsl(var(--border)); }
+  .rep-frame { position: relative; height: max(520px, calc(100vh - 210px)); border: 1px solid hsl(var(--border)); }
   .rep-frame iframe { display: block; width: 100%; height: 100%; border: 0; transition: opacity 0.15s; }
   .rep-frame.is-loading iframe { opacity: 0.4; }
   .rep-frame .explorer-empty { height: 100%; }

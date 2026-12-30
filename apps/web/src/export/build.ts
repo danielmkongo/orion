@@ -29,26 +29,46 @@ export interface ReportData { title: string; note: string; org: string; tz: stri
 const ROWS = 60_000;
 export const MAX_DEVICES = 12;
 
-export async function loadReport(ask: { deviceIds: string[]; from: number; to: number; tz: string; compare: boolean }): Promise<{ devices: DeviceExport[]; story: Story | null }> {
+export interface Progress { read: number; devices: number; story: boolean }
+
+export async function loadReport(ask: { deviceIds: string[]; from: number; to: number; tz: string; compare: boolean }, opts: { signal?: AbortSignal; onProgress?: (p: Progress) => void } = {}): Promise<{ devices: DeviceExport[]; story: Story | null }> {
   const { from, to } = ask, rows = Math.floor(ROWS / ask.deviceIds.length);
-  const devices: DeviceExport[] = [];
+  const { signal } = opts, devices: DeviceExport[] = [];
+  const progress: Progress = { read: 0, devices: ask.deviceIds.length, story: false };
+  const tell = (next: Partial<Progress>) => { Object.assign(progress, next); if (!signal?.aborted) opts.onProgress?.({ ...progress }); };
+  tell({});
   const queue = ask.deviceIds.map((id, i) => ({ id, i }));
   const worker = async () => {
     for (let job = queue.shift(); job; job = queue.shift()) {
-      const { data } = await apiClient.get<DeviceExport>(`/export/device/${job.id}`, { params: { from, to, rows }, timeout: 120_000 });
+      const { data } = await apiClient.get<DeviceExport>(`/export/device/${job.id}`, { params: { from, to, rows }, timeout: 120_000, signal });
       const keys = data.fields.filter(f => f.kind === 'number').map(f => f.key).slice(0, 40);
       if (ask.compare && keys.length) {
-        const before = await telemetryApi.timeseries(job.id, keys, from - (to - from), from - 1, 400);
+        const before = await telemetryApi.timeseries(job.id, keys, from - (to - from), from - 1, 400, { timeout: 120_000, signal });
         data.prev = Object.fromEntries(keys.flatMap(k => (before.series[k]?.length ? [[k, before.series[k].map(([t, v]): [number, number] => [t + (to - from), Number(v.toPrecision(6))])]] : [])));
       }
       devices[job.i] = data;
+      tell({ read: progress.read + 1 });
     }
   };
   const [story] = await Promise.all([
-    apiClient.get<Story>('/insights/story', { params: { deviceIds: ask.deviceIds.join(','), from, to, tz: ask.tz }, timeout: 120_000 }).then(r => (r.data.headline ? r.data : null)).catch(() => null),
+    apiClient.get<Story>('/insights/story', { params: { deviceIds: ask.deviceIds.join(','), from, to, tz: ask.tz }, timeout: 120_000, signal }).then(r => (r.data.headline ? r.data : null)).catch(() => null).then(s => { tell({ story: true }); return s; }),
     worker(), worker(), worker(),
   ]);
   return { devices, story };
+}
+
+/** Where the data is: long empty stretches before the first reading and after the last are left out of the graphs. */
+export function dataWindow(devices: Array<Pick<DeviceExport, 't' | 'track' | 'alerts'>>, from: number, to: number): { from: number; to: number } {
+  let first = Infinity, last = -Infinity;
+  const see = (t?: number) => { if (t != null && t >= from && t <= to) { first = Math.min(first, t); last = Math.max(last, t); } };
+  for (const d of devices) {
+    see(d.t[0]); see(d.t[d.t.length - 1]); see(d.track[0]?.[0]); see(d.track[d.track.length - 1]?.[0]);
+  }
+  if (!Number.isFinite(first)) return { from, to };
+  const margin = Math.max((last - first) * 0.02, 5 * 60_000);
+  // Measured against what would be drawn, so the days after the data do not take over once the months before it are gone.
+  const worth = Math.max((last - first) * 0.08, 10 * 60_000);
+  return { from: first - from > worth ? Math.max(from, first - margin) : from, to: to - last > worth ? Math.min(to, last + margin) : to };
 }
 
 /** Only the chosen parameters. */
@@ -93,8 +113,9 @@ const short = (v: Cell) => (typeof v === 'number' && !Number.isInteger(v) ? Numb
  */
 export function reportHtml(r: ReportData, opts: { preview: boolean; dark?: boolean; still?: boolean; faces?: string }): string {
   const total = r.devices.reduce((n, d) => n + d.total, 0);
+  const window = dataWindow(r.devices, r.from, r.to);
   const data = JSON.stringify({
-    ...r, created: Date.now(), dark: opts.dark, still: opts.still,
+    ...r, ...window, editable: opts.preview, asked: { from: r.from, to: r.to }, created: Date.now(), dark: opts.dark, still: opts.still,
     headline: total ? `${total.toLocaleString('en-GB')} readings from ${r.devices.length === 1 ? r.devices[0].device.name : `${r.devices.length} devices`}` : 'No readings arrived in this period',
     summary: total ? '' : 'Choose a different period, or check that the devices are switched on and connected.',
     devices: r.devices.map(d => {

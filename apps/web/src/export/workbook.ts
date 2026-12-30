@@ -1,5 +1,5 @@
 import { tzOffset } from '@/components/charts/time';
-import type { DeviceExport, ReportData } from './build';
+import { dataWindow, type DeviceExport, type ReportData } from './build';
 import { STYLE as S, column, sheetName, workbook, type Cell, type Chart, type Sheet } from './xlsx';
 
 const COLORS = ['#F47230', '#257DE0', '#00B894', '#F2A600', '#EE7FAC', '#008A17', '#6A4CE2', '#EC4647'];
@@ -14,7 +14,7 @@ const serial = (t: number, tz: string) => (t + tzOffset(tz, t)) / DAY + 25569;
 export function sheetsFor(r: ReportData): Sheet[] {
   const taken = new Set(['summary', 'charts', 'hour by hour', 'alerts', 'chart data']);
   const at = (t: number): Cell => ({ v: serial(t, r.tz), s: S.time });
-  const span = r.to - r.from, dateFormat = span > 2 * DAY ? 'd mmm' : 'hh:mm';
+  const shown = dataWindow(r.devices, r.from, r.to), span = shown.to - shown.from, dateFormat = span > 2 * DAY ? 'd mmm' : 'hh:mm';
   const data: Sheet[] = [], charts: Chart[] = [], grouped: Cell[][] = [[]], groupedWidths: number[] = [];
   const table: Cell[][] = [], rhythm: Cell[][] = [], scales: string[] = [];
 
@@ -52,7 +52,7 @@ export function sheetsFor(r: ReportData): Sheet[] {
         v.length > 1 ? calc('STDEV', ref, sd) : null, { v: v.length, f: `COUNT(${ref})` }]);
       if (charts.length < 24) {
         const X = big ? column(base) : 'A', Y = big ? column(base + 1 + k) : c, end = big ? Math.ceil(n / Math.ceil(n / 1500)) + 1 : last, src = big ? 'Chart data' : name;
-        charts.push({ title: `${r.devices.length > 1 ? `${d.device.name}: ` : ''}${head(f)}`, color: f.color ?? COLORS[k % 8], x: `'${src}'!$${X}$2:$${X}$${end}`, y: `'${src}'!$${Y}$2:$${Y}$${end}`, from: serial(r.from, r.tz), to: serial(r.to, r.tz), dateFormat, at: { row: charts.length * 15 } });
+        charts.push({ title: `${r.devices.length > 1 ? `${d.device.name}: ` : ''}${head(f)}`, color: f.color ?? COLORS[k % 8], x: `'${src}'!$${X}$2:$${X}$${end}`, y: `'${src}'!$${Y}$2:$${Y}$${end}`, from: serial(shown.from, r.tz), to: serial(shown.to, r.tz), dateFormat, at: { row: charts.length * 15 } });
       }
     });
 

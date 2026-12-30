@@ -80,6 +80,14 @@ text { font: 11px var(--sans); fill: var(--dim); }
 .links .tag { display: block; font-size: 12.5px; font-weight: 600; color: var(--hot); }
 .pair h3, .data h3 { margin-bottom: 4px; }
 .pair .dim, .data .dim { font-size: 13px; margin-bottom: 14px; }
+/* Changing pairs, only inside Orion's preview */
+.links .tip { font-size: 13px; color: var(--hot); margin-top: 6px; }
+.choose { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 2px 0 8px; font-size: 14px; }
+.choose select { max-width: 100%; min-width: 0; font-weight: 600; background: var(--paper); border: 1px solid var(--line); padding: 6px 8px; cursor: pointer; }
+.choose select:hover { border-color: var(--hot); }
+.choose button { padding: 4px 10px; font-size: 16px; line-height: 1.2; }
+.links .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 18px; }
+.links .tools button:disabled { opacity: .4; cursor: default; }
 .track svg { background: var(--soft); max-width: 640px; }
 [hidden] { display: none !important; }
 .data { margin-top: 44px; }
@@ -117,18 +125,19 @@ footer { border-top: 1px solid var(--ink); padding: 20px 0 40px; font-size: 13px
   main, .top { max-width: none; padding: 0; }
   html, body { background: #fff; }
   :root { --paper: #fff; }
-  .player, .out, .hint, .top div, .data, .pair select, .screen, .cross { display: none; }
+  .player, .out, .hint, .top div, .data, .pair select, .screen, .cross, .lane .now, .lane.all li b { display: none !important; }
   .cover { padding: 26px 0 22px; }
   h1 { font-size: 42px; } h1.long { font-size: 32px; } h2 { font-size: 28px; }
   .lede { font-size: 14px; margin-top: 14px; }
   .lane, .moments li, .pair > div, tr { break-inside: avoid; }
   .lane { grid-template-columns: 140px minmax(0, 1fr); padding: 8px 0 2px; }
   .lane.all { grid-template-columns: 190px minmax(0, 1fr); }
-  .lane .now { font-size: 26px; } .track svg { max-width: 360px; }
+  .track svg { max-width: 360px; }
   .device { break-before: page; padding: 16px 0; }
   .device.first { break-before: auto; }
   .part { padding: 16px 0; break-inside: avoid; } nav { display: none; }
   .pair, .links .pair { grid-template-columns: 1fr 1fr; gap: 22px; margin-top: 20px; }
+  .rhythm svg { width: auto; max-width: 100%; max-height: 200mm; }
   .links { margin-top: 20px; } .links h3, .links > p { break-after: avoid; }
   .lane dl { gap: 0 9px; font-size: 11px; }
   h2 { break-after: avoid; }

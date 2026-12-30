@@ -23,9 +23,9 @@ export const telemetryApi = {
       .then(r => ({ data: (r.series[field] ?? []).map(([ts, value]) => ({ ts, value })) })),
 
   /** The chart endpoint: the whole window, any number of fields, real timestamps. */
-  timeseries: (deviceId: string, fields: string[], from: number, to: number, points = 400) =>
+  timeseries: (deviceId: string, fields: string[], from: number, to: number, points = 400, wait: { timeout?: number; signal?: AbortSignal } = {}) =>
     apiClient.get<Timeseries>('/telemetry/timeseries', {
-      params: { deviceId, fields: fields.join(','), from: Math.round(from), to: Math.round(to), points },
+      params: { deviceId, fields: fields.join(','), from: Math.round(from), to: Math.round(to), points }, timeout: 120_000, ...wait,
     }).then(r => r.data),
 
   query: (params: { deviceId?: string; from?: string; to?: string; limit?: number }) =>

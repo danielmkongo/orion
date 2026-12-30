@@ -73,6 +73,10 @@ describe.skipIf(!LOCAL)('api', () => {
   let device: any;
 
   beforeAll(async () => {
+    // A database from before December 2026, which still deletes readings after 90 days.
+    const old = await mongoose.createConnection(URI, { autoIndex: false }).asPromise();
+    await old.collection('telemetries').createIndex({ timestamp: 1 }, { expireAfterSeconds: 7_776_000 });
+    await old.close();
     await new Promise<void>(r => { broker.listen(BROKER_PORT, '127.0.0.1', r); });
     server = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
       env: {
@@ -100,6 +104,14 @@ describe.skipIf(!LOCAL)('api', () => {
     server?.kill();
     bridge?.destroy();
     broker.close();
+  });
+
+  it('never deletes readings by itself, also on a database that used to', async () => {
+    const db = await mongoose.createConnection(URI, { autoIndex: false }).asPromise();
+    const indexes = await db.collection('telemetries').indexes();
+    await db.close();
+    expect(indexes.length).toBeGreaterThan(1);
+    expect(indexes.filter(x => x.expireAfterSeconds != null)).toEqual([]);
   });
 
   describe('exports and insights', () => {
