@@ -25,7 +25,7 @@ export function match(ctx: Ctx): Match[] {
 export const suits = (role: Role, x: Info) => (!role.kinds || role.kinds.includes(x.kind)) && (!role.fast || x.fast);
 /** What to put in each place when a person has not said: the chosen parameters in order, then anything else that fits. */
 export function fill(roles: Role[], ctx: Ctx): Record<string, string> {
-  const out: Record<string, string> = {}, used = new Set<string>(), order = [...ctx.chosen, ...ctx.all.filter(x => !x.selected)];
+  const out: Record<string, string> = {}, used = new Set<string>(), order = [...ctx.chosen, ...ctx.all.filter(x => !x.selected && x.key[0] !== '~')]; // a worked-out signal is only used when asked for
   for (const r of roles) { if (r.optional && !r.kinds) continue; const like = r.kinds && Object.values(out).length ? ctx.all.find(x => x.id === Object.values(out)[0]) : undefined, free = order.filter(x => !used.has(x.id) && suits(r, x)), x = (like && roles[0].kinds?.join() === r.kinds?.join() ? free.find(y => y.kind === like.kind && y.fast === like.fast) : undefined) ?? free[0]; if (x) { out[r.id] = x.id; used.add(x.id); } }
   // Three voltages come before three powers when both are there: whichever kind has enough.
   if (roles.length === 3 && roles.every(r => r.kinds?.join() === roles[0].kinds?.join())) for (const k of roles[0].kinds!) { const own = order.filter(x => x.kind === k); if (own.length >= 3) return Object.fromEntries(roles.map((r, i) => [r.id, own[i].id])); }

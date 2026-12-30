@@ -21,6 +21,10 @@ export function deviceFields(device: any, latest: Record<string, unknown> = {}):
   };
   const sent = Object.entries(latest).filter(([, v]) => typeof v === 'number' || typeof v === 'boolean').map(([k]) => k);
   for (const k of Object.keys(device?.waves ?? {})) if (!sent.includes(k)) sent.push(k);
+  // Fast parameters are stored in no fixed order. Each is kept with its RMS and peak, by name, so tiles and colours never swap places.
+  const base = (k: string) => { const b = k.replace(/_(rms|peak)$/, ''); return device?.waves?.[k] ? k : b !== k && device?.waves?.[b] ? b : ''; }, rank = (k: string) => (k === base(k) ? 0 : k.endsWith('_rms') ? 1 : 2);
+  const fast = sent.filter(base).sort((a, b) => base(a).localeCompare(base(b)) || rank(a) - rank(b));
+  if (fast.length) sent.splice(0, sent.length, ...fast, ...sent.filter(k => !base(k)));
   const planned = schema
     .filter(f => f.key && (!f.type || f.type === 'number' || f.type === 'boolean') && !sent.some(k => loose(k) === loose(f.key)))
     .map(f => f.key as string);

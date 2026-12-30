@@ -1,22 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, Download, Pencil, Plus, Search, Sigma, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Download, Pencil, Sigma, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import type { Analysis } from '@/api/views';
-import { exactly, formatDuration, formatMoment } from '@/components/charts/time';
+import { distinctColors, seriesColor } from '@/components/charts/colors';
+import { exactly, formatDuration, formatMoment, formatValue } from '@/components/charts/time';
 import type { FieldInfo } from '@/components/charts/TelemetryExplorer';
+import type { TimeLine } from '@/components/explore/Timeline';
 import { Select } from '@/components/ui/Select';
+import { moments, type Moments } from '@/lib/analysis/core';
 import { FUNCTIONS, parse } from '@/lib/analysis/formula';
 import { KINDS, kindName, recognise, shapeOf, type Shape } from '@/lib/analysis/kinds';
+import { startWith, stepOf, type StepType } from '@/lib/analysis/steps';
 import { hz } from '@/lib/analysis/tools/common';
-import { TOOLS, match, toolOf } from '@/lib/analysis/tools';
-import { GROUPS, type Ctx, type Info, type Kind, type Series, type Setting } from '@/lib/analysis/types';
-import { FORMULA, sourcesOf, useReadings } from './data';
+import { match, toolOf } from '@/lib/analysis/tools';
+import type { Ctx, Info, Kind, Series, Setting } from '@/lib/analysis/types';
+import { FORMULA, STEP, sourcesOf, useReadings } from './data';
 import { readingsCsv, save } from './export';
+import { WORKED, type Layers } from './layers';
+import { Library } from './Library';
+import { MOST_STEPS, Signal } from './Signal';
 import { ToolCard } from './ToolCard';
 
 const MOST = 12;
-const shapes = new WeakMap<Float64Array, Shape>();
-const shapeOnce = (s: Series) => { let x = shapes.get(s.v); if (!x) shapes.set(s.v, (x = shapeOf(s.v))); return x; };
+const once = <T,>(make: (s: Series) => T) => { const known = new WeakMap<Float64Array, T>(); return (s: Series) => { let x = known.get(s.v); if (!x) known.set(s.v, (x = make(s))); return x; }; };
+const shapeOnce = once<Shape & object>(s => shapeOf(s.v)), momentsOnce = once<Moments>(s => moments(s.v));
+export interface Overlay { line: TimeLine; /** Has its own graph under the signal. */ below: boolean }
 
 /** A live graph creeps along all the time. The tools follow it in steps, so results do not change while you read them. */
 function usePeriod(from: number, to: number, live: boolean) {
@@ -29,26 +37,41 @@ function usePeriod(from: number, to: number, live: boolean) {
   return p;
 }
 
-export function Workbench({ devices, owned, waves, chosen, nameOf, from, to, live, step, tz, value, onChange, onShow, more }: {
+export function Workbench({ devices, owned, waves, lines, nameOf, from, to, live, step, tz, value, layers, onOverlays, onChange, onShow, more }: {
   devices: string[]; owned: Record<string, FieldInfo[]>; waves: Record<string, Record<string, number>>;
-  /** Parameters on the graph, as `device|key`. */
-  chosen: string[]; nameOf: (id: string) => string; from: number; to: number; live: boolean; step: number; tz: string;
-  value: Analysis; onChange: (next: Partial<Analysis>) => void; onShow: (t: number) => void; more?: ReactNode;
+  /** The parameters on the graph. */
+  lines: TimeLine[]; nameOf: (id: string) => string; from: number; to: number; live: boolean; step: number; tz: string;
+  value: Analysis; layers: Layers; onOverlays: (all: Overlay[]) => void; onChange: (next: Partial<Analysis>) => void; onShow: (t: number) => void; more?: ReactNode;
 }) {
-  const period = usePeriod(from, to, live), [search, setSearch] = useState(''), [editing, setEditing] = useState<number | 'new' | null>(null), [allKinds, setAllKinds] = useState(false), cards = useRef<HTMLDivElement>(null);
-  const sources = useMemo(() => sourcesOf(devices, owned, waves, value.formulas, nameOf), [devices, owned, waves, value.formulas, nameOf]);
-  const picked = useMemo(() => [...chosen.filter(id => sources.has(id)), ...[...sources.values()].filter(s => s.tree).map(s => s.id)], [chosen, sources]);
+  const screen = usePeriod(from, to, live), focus = value.focus, period = useMemo(() => (focus ? { from: focus.from, to: focus.to } : screen), [focus, screen]);
+  const [editing, setEditing] = useState<number | 'new' | null>(null), [all, setAll] = useState(false), [aim, setAim] = useState(''), cards = useRef<HTMLDivElement>(null), { steps } = value;
+  const sources = useMemo(() => sourcesOf(devices, owned, waves, value.formulas, nameOf, steps), [devices, owned, waves, value.formulas, nameOf, steps]);
+  const picked = useMemo(() => [...lines.map(l => l.id).filter(id => sources.has(id)), ...[...sources.values()].filter(s => s.tree).map(s => s.id)], [lines, sources]);
+  const worked = useMemo(() => [...sources.values()].filter(s => s.step).map(s => s.id), [sources]);
   /* Slow parameters a tool may ask for are loaded together, once. */
   const slow = useMemo(() => {
-    const out: Record<string, Set<string>> = {}, add = (id: unknown) => { const s = typeof id === 'string' ? sources.get(id) : undefined; if (s && !s.tree && !s.rate) (out[s.device] ??= new Set()).add(s.key); };
-    picked.forEach(add); value.tools.forEach(t => Object.entries(t.params).forEach(([k, v]) => k[0] === '@' && add(v))); return Object.fromEntries(Object.entries(out).map(([d, s]) => [d, [...s].sort()]));
-  }, [picked, sources, value.tools]);
-  const { series, pending, stale, failed, again, wrong } = useReadings(picked, sources, slow, period.from, period.to, null);
+    const out: Record<string, Set<string>> = {}, add = (id: unknown): void => { const s = typeof id === 'string' ? sources.get(id) : undefined; if (s?.of) return add(s.of); if (s && !s.tree && !s.rate) (out[s.device] ??= new Set()).add(s.key); };
+    [...picked, ...worked].forEach(add); value.tools.forEach(t => Object.entries(t.params).forEach(([k, v]) => k[0] === '@' && add(v))); return Object.fromEntries(Object.entries(out).map(([d, s]) => [d, [...s].sort()]));
+  }, [picked, worked, sources, value.tools]);
+  const wanted = useMemo(() => [...picked, ...worked], [picked, worked]);
+  const { series, pending, stale, failed, again, wrong } = useReadings(wanted, sources, slow, period.from, period.to, null);
+
+  /* ── what was worked out, drawn with the signal over the whole screen ── */
+  const visible = useMemo(() => worked.filter(id => !sources.get(id)!.step!.hidden), [worked, sources]);
+  const onScreen = useReadings(visible, sources, slow, screen.from, screen.to, null);
+  const overlays = useMemo<Overlay[]>(() => {
+    const inks = distinctColors([...lines.map(l => l.color), ...worked.map((_, i) => seriesColor(lines.length + i))]).slice(lines.length);
+    return worked.flatMap((id, i) => { const s = sources.get(id)!, p = s.step!; return p.hidden ? [] : [{ below: !!p.below || !stepOf(p.type)!.sameUnit, line: { id: `${WORKED}|${id}`, device: WORKED, field: id, label: s.label, unit: s.unit, color: inks[i], dash: '7 3', fast: !!s.rate } }]; });
+  }, [worked, sources, lines]);
+  useEffect(() => { onOverlays(overlays); }, [overlays, onOverlays]);
+  useEffect(() => { if (!onScreen.stale && !onScreen.pending) layers.put([...onScreen.series.values()], screen.from, screen.to); }, [onScreen.series, onScreen.stale, onScreen.pending, screen, layers]);
+  useEffect(() => () => { layers.put([], 0, 0); onOverlays([]); }, [layers, onOverlays]);
 
   const infos = useMemo(() => {
     const out = new Map<string, Info>(), on = new Set(picked);
     for (const s of sources.values()) {
-      const got = series.get(s.id), shape = got?.v.length ? shapeOnce(got) : undefined, said = value.kinds[`${s.device}:${s.key}`], own = KINDS.find(k => k.kind === said)?.kind, auto = recognise({ key: s.key.replace(FORMULA, ''), label: s.label, unit: s.unit }, !!s.rate, shape);
+      const got = series.get(s.id), shape = got?.v.length ? shapeOnce(got) : undefined, said = value.kinds[`${s.device}:${s.key}`], own = KINDS.find(k => k.kind === said)?.kind, same = s.step && stepOf(s.step.type)!.sameUnit ? out.get(s.of!) : undefined;
+      const auto = same ? { kind: same.kind, why: 'as the signal it came from' } : recognise(s.step ? { key: '', label: '', unit: s.unit } : { key: s.key.replace(FORMULA, ''), label: s.label, unit: s.unit }, !!s.rate, s.step ? undefined : shape);
       out.set(s.id, { id: s.id, device: s.device, key: s.key, label: s.label, unit: s.unit, kind: own ?? auto.kind, why: own ? 'set by you' : auto.why, chosen: !!own, step: s.rate ? 1000 / s.rate : got && got.v.length > 1 ? got.step : step, fast: !!s.rate, selected: on.has(s.id), binary: !!shape?.binary });
     }
     return out;
@@ -60,46 +83,62 @@ export function Workbench({ devices, owned, waves, chosen, nameOf, from, to, liv
   const open = useMemo(() => (value.auto ? (known ? good.slice(0, 2).map(m => ({ id: m.tool.id, params: {} as Record<string, Setting> })) : []) : value.tools.filter(t => toolOf(t.id))), [value.auto, value.tools, good, known]);
 
   const put = useCallback((tools: Analysis['tools']) => onChange({ tools, auto: false }), [onChange]);
-  const add = (id: string) => {
+  const show = (at: number) => requestAnimationFrame(() => requestAnimationFrame(() => cards.current?.children[at]?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })));
+  const add = (id: string, params: Record<string, Setting> = {}) => {
     if (open.length >= MOST) { toast(`${MOST} tools can be open at once. Close one first.`); return; }
-    put([...open, { id, params: {} }]); requestAnimationFrame(() => requestAnimationFrame(() => cards.current?.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })));
+    put([...open, { id, params }]); show(open.length);
   };
-  const words = search.toLowerCase().split(/\s+/).filter(Boolean), listed = matches.filter(m => { const text = `${m.tool.name} ${m.tool.words ?? ''} ${m.tool.line} ${m.tool.group}`.toLowerCase(); return words.every(w => text.includes(w)); });
-  const row = (m: (typeof matches)[number]) => { const no = m.fit.state === 'no', on = open.some(t => t.id === m.tool.id); return (
-    <li key={m.tool.id} className={no ? 'is-no' : ''}><div><b>{m.tool.name}</b>{m.fit.state === 'best' && <em>Suits this data</em>}<p>{m.tool.line} {m.tool.when}</p>{no && <p className="bench-needs">{m.fit.why}</p>}</div>
-      <button type="button" className="btn btn-sm" disabled={no} onClick={() => add(m.tool.id)} aria-label={`Add ${m.tool.name}`}>{on ? <><Plus size={13} /> Again</> : <><Plus size={13} /> Add</>}</button></li>); };
-  const strip = allKinds ? ctx.chosen : ctx.chosen.slice(0, 6), span = period.to - period.from;
+  /* Cards differ in height. Each takes as many thin rows as it needs, so the next one closes up under it. */
+  const names = open.map(t => t.id).join();
+  useLayoutEffect(() => {
+    const all = [...(cards.current?.children ?? [])] as HTMLElement[], fit = (el: HTMLElement) => { el.style.gridRowEnd = `span ${Math.ceil(el.offsetHeight) + 14}`; };
+    all.forEach(fit); const seen = new ResizeObserver(list => list.forEach(e => fit(e.target as HTMLElement))); all.forEach(el => seen.observe(el)); return () => seen.disconnect();
+  }, [names]);
+  const span = period.to - period.from;
+
+  /* ── work on the signal ── */
+  const choices = useMemo(() => { const out = new Map<string, string>(); for (const id of wanted) { const s = sources.get(id)!; if (!out.has(s.key)) out.set(s.key, devices.length > 1 ? s.label.replace(`${nameOf(s.device)}, `, '') : s.label); } return [...out].map(([key, label]) => ({ key, label })); }, [wanted, sources, devices, nameOf]);
+  const target = choices.some(c => c.key === aim) ? aim : choices[0]?.key ?? '', infoOf = (key: string) => devices.map(d => infos.get(`${d}|${key}`)).find(Boolean);
+  const addStep = (type: StepType) => {
+    const x = infoOf(target); if (!x) return; if (steps.length >= MOST_STEPS) { toast(`${MOST_STEPS} steps fit on one signal. Remove one first.`); return; }
+    onChange({ steps: [...steps, { id: Date.now().toString(36), type, on: target, params: startWith(type, x), ...(x.fast && stepOf(type)!.sameUnit ? { below: true } : {}) }] });
+  };
+  const colors = Object.fromEntries(overlays.map(o => [sources.get(o.line.field)!.key, o.line.color]).reverse());
+  const wrongOf = (key: string) => devices.map(d => onScreen.wrong.get(`${d}|${key}`) ?? wrong.get(`${d}|${key}`)).find(Boolean);
 
   if (!picked.length) return <div className="bench"><p className="bench-note">Choose a parameter above and the tools that suit it appear here.</p></div>;
   return (
     <div className="bench">
-      <div className="bench-head"><p className="explore-showing">Analysing <b>{formatMoment(period.from, tz, exactly(span))} to {formatMoment(period.to, tz, exactly(span))}</b> <span>{pending || stale ? 'Loading readings' : `${formatDuration(span)}, the part on screen`}</span></p>
+      <div className="lib-head"><div><h2 className="bench-title">Figures</h2><p className="explore-showing">{focus ? 'The area you chose' : 'Everything on screen'}, <b>{formatMoment(period.from, tz, exactly(span))} to {formatMoment(period.to, tz, exactly(span))}</b> <span>{pending || stale ? 'Loading readings' : formatDuration(span)}</span></p></div>
         <div className="explorer-tools"><button type="button" className="btn btn-sm" onClick={() => setEditing(editing === 'new' ? null : 'new')} aria-expanded={editing === 'new'}><Sigma size={13} /> New formula</button>
-          <button type="button" className="btn btn-sm" disabled={!series.size} title="Every reading the tools work from, as CSV" onClick={() => save(readingsCsv([...series.values()], tz), `Readings ${formatMoment(period.from, tz)}.csv`)}><Download size={13} /> Readings</button>{more}</div></div>
+          <button type="button" className="btn btn-sm" disabled={!series.size} title="Every reading the tools work from, and the signals worked out from them, as CSV" onClick={() => save(readingsCsv([...series.values()], tz), `Readings ${formatMoment(period.from, tz)}.csv`)}><Download size={13} /> Readings</button>{more}</div></div>
       {failed && <p className="explorer-flat" role="status">Some readings could not be loaded. <button type="button" className="over-link" onClick={again}>Try again</button></p>}
-
-      <ul className="bench-kinds" aria-label="What Orion takes each parameter for">{strip.map(x => { const f = value.formulas.findIndex(q => `${FORMULA}${q.key}` === x.key); return (
-        <li key={x.id}><b>{x.label}</b><Select size="sm" title="Not right? Choose what it is" value={x.chosen ? x.kind : 'auto'} menuMinWidth={220} onChange={v => { const kinds = { ...value.kinds }, k = `${x.device}:${x.key}`; if (v === 'auto') delete kinds[k]; else kinds[k] = v as Kind; onChange({ kinds }); }}
-          options={[{ value: 'auto', label: x.chosen ? 'Let Orion decide' : kindName(x.kind) }, ...KINDS.filter(k => x.chosen || k.kind !== x.kind).map(k => ({ value: k.kind, label: k.name }))]} />
-          <small>{x.why}{x.fast ? `, ${hz(1000 / x.step)}` : series.get(x.id)?.v.length ? `, every ${formatDuration(x.step)}` : ''}</small>
-          {f >= 0 && <span className="bench-own"><button type="button" className="btn btn-ghost btn-sm btn-icon" aria-label={`Change the formula of ${x.label}`} title="Change the formula" onClick={() => setEditing(f)}><Pencil size={12} /></button><button type="button" className="btn btn-ghost btn-sm btn-icon" aria-label={`Delete ${x.label}`} title="Delete" onClick={() => { onChange({ formulas: value.formulas.filter((_, i) => i !== f) }); setEditing(null); }}><X size={13} /></button></span>}
-          {wrong.has(x.id) && <small className="is-bad">{wrong.get(x.id)}</small>}</li>); })}
-        {ctx.chosen.length > 6 && <li><button type="button" className="over-link" onClick={() => setAllKinds(!allKinds)}>{allKinds ? 'Show fewer' : `${ctx.chosen.length - 6} more`}</button></li>}</ul>
       {editing !== null && <FormulaForm key={editing} old={editing === 'new' ? undefined : value.formulas[editing]} fields={owned[devices[0]] ?? []} taken={value.formulas.map(f => f.key)} onClose={() => setEditing(null)} onSave={f => { onChange({ formulas: editing === 'new' ? [...value.formulas, f] : value.formulas.map((o, i) => (i === editing ? f : o)) }); setEditing(null); }} />}
+      <div className={`table-responsive sums ${stale ? 'is-stale' : ''}`}><table className="table"><thead><tr><th>Parameter</th><th title="Not right? Choose what it is, and the tools follow">Taken as</th>{SUMS.map(q => <th key={q.name} title={q.hint}>{q.name}</th>)}</tr></thead><tbody>
+        {(all ? wanted : wanted.slice(0, 6)).map(id => infos.get(id)!).map(x => { const s = series.get(x.id), m = s?.v.length ? momentsOnce(s) : null, f = value.formulas.findIndex(q => `${FORMULA}${q.key}` === x.key), ink = lines.find(l => l.id === x.id)?.color ?? overlays.find(o => o.line.field === x.id)?.line.color; return (
+          <tr key={x.id}><th scope="row"><i style={{ background: ink ?? 'hsl(var(--muted-fg))' }} /><span>{x.label}{x.unit && <small> {x.unit}</small>}
+            {f >= 0 && <><button type="button" className="btn btn-ghost btn-sm btn-icon" aria-label={`Change the formula of ${x.label}`} title="Change the formula" onClick={() => setEditing(f)}><Pencil size={12} /></button><button type="button" className="btn btn-ghost btn-sm btn-icon" aria-label={`Delete ${x.label}`} title="Delete" onClick={() => { onChange({ formulas: value.formulas.filter((_, i) => i !== f) }); setEditing(null); }}><X size={13} /></button></>}
+            {wrong.has(x.id) && <small className="is-bad"> {wrong.get(x.id)}</small>}</span></th>
+            <td title={`${x.why}${x.fast ? `, ${hz(1000 / x.step)}` : ''}`}><Select size="sm" value={x.chosen ? x.kind : 'auto'} menuMinWidth={220} onChange={v => { const kinds = { ...value.kinds }, k = `${x.device}:${x.key}`; if (v === 'auto') delete kinds[k]; else kinds[k] = v as Kind; onChange({ kinds }); }}
+              options={[{ value: 'auto', label: x.chosen ? 'Let Orion decide' : kindName(x.kind) }, ...KINDS.filter(k => x.chosen || k.kind !== x.kind).map(k => ({ value: k.kind, label: k.name }))]} /></td>
+            {SUMS.map(q => <td key={q.name} className="num">{m ? q.say(m, x) : '…'}</td>)}</tr>); })}</tbody></table></div>
+      {wanted.length > 6 && <button type="button" className="over-link" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${wanted.length}`}</button>}
 
-      <h2 className="bench-title">Recommended for this data</h2>
-      {!known ? <div className="skeleton" style={{ height: 84 }} /> : <ol className="bench-best">{good.map(m => { const on = open.some(t => t.id === m.tool.id); return (
-        <li key={m.tool.id}><button type="button" className={on ? 'is-on' : ''} aria-pressed={on} onClick={() => (on ? put(open.filter(t => t.id !== m.tool.id)) : add(m.tool.id))}><b>{on ? <Check size={13} /> : <Plus size={13} />}{m.tool.name}</b><span>{m.fit.why.charAt(0).toUpperCase() + m.fit.why.slice(1)}{ctx.chosen.length > 1 && m.tool.takes === 'one' && m.on ? <small>{m.on.label}</small> : null}</span></button></li>); })}</ol>}
+      <Signal steps={steps} choices={choices} target={target} setTarget={setAim} colors={colors} wrong={wrongOf} infoOf={infoOf} onAdd={addStep} onChange={next => onChange({ steps: next })} />
 
-      <div className="bench-cards" ref={cards}>{open.map((t, i) => <ToolCard key={`${t.id}${open.slice(0, i).filter(o => o.id === t.id).length}`} tool={toolOf(t.id)!} params={t.params} ctx={ctx} infos={infos} sources={sources} slow={slow} tz={tz} onShow={onShow} onRemove={() => put(open.filter((_, k) => k !== i))} onParams={params => put(open.map((o, k) => (k === i ? { ...o, params } : o)))} />)}</div>
+      <Library matches={matches} good={good} ready={known} open={open.map(t => t.id)} first={picked[0]} onOpen={id => { const at = open.findIndex(t => t.id === id); if (at >= 0) show(at); else add(id); }} onStep={addStep} />
 
-      <h2 className="bench-title">All tools</h2>
-      <label className="bench-search"><Search size={14} /><input className="input" type="search" value={search} placeholder={`Search ${TOOLS.length} tools, for example trend, spectrum or energy`} aria-label="Search the tools" onChange={e => setSearch(e.target.value)} /></label>
-      {words.length ? (listed.length ? <ul className="bench-list">{[...listed].sort((a, b) => Number(a.fit.state === 'no') - Number(b.fit.state === 'no')).map(row)}</ul> : <p className="bench-note">No tool matches “{search}”.</p>)
-        : <div className="bench-groups">{GROUPS.map(g => { const own = matches.filter(m => m.tool.group === g).sort((a, b) => a.fit.rank - b.fit.rank), fits = own.filter(m => m.fit.state !== 'no').length; return <details key={g}><summary><b>{g}</b><span>{fits ? `${fits} of ${own.length} fit this data` : 'Needs other data'}</span></summary><ul className="bench-list">{own.map(row)}</ul></details>; })}</div>}
+      <h2 className="bench-title" id="results">Results</h2>
+      {known && !open.length && <p className="bench-note">Choose a tool above and what it finds appears here.</p>}
+      <div className="bench-cards" ref={cards}>{open.map((t, i) => <ToolCard key={`${t.id}${open.slice(0, i).filter(o => o.id === t.id).length}`} tool={toolOf(t.id)!} params={t.params} ctx={ctx} infos={infos} sources={sources} slow={slow} tz={tz} onShow={onShow} onAgain={() => add(t.id, t.params)} onRemove={() => put(open.filter((_, k) => k !== i))} onParams={params => put(open.map((o, k) => (k === i ? { ...o, params } : o)))} />)}</div>
     </div>
   );
 }
+const SUMS: Array<{ name: string; hint?: string; say: (m: Moments, x: Info) => string }> = [
+  { name: 'Average', say: m => formatValue(m.mean, m.max - m.min) }, { name: 'RMS', hint: 'Root of the average square, measured from zero', say: m => formatValue(m.rms, m.max - m.min) }, { name: 'Std dev', hint: 'How far readings usually are from the average', say: m => formatValue(m.sd) },
+  { name: 'Lowest', say: m => formatValue(m.min, m.max - m.min) }, { name: 'Highest', say: m => formatValue(m.max, m.max - m.min) }, { name: 'Peak to peak', hint: 'Highest minus lowest', say: m => formatValue(m.max - m.min) }, { name: 'Crest', hint: 'Peak divided by RMS. 1.41 for a pure wave', say: m => formatValue(m.crest) },
+  { name: 'Skewness', hint: '0 when both sides are alike', say: m => formatValue(m.skew) }, { name: 'Kurtosis', hint: '3 is normal, 1.5 a pure wave, above 4 spiky', say: m => formatValue(m.kurt) }, { name: 'Readings', say: m => m.n.toLocaleString('en-GB') },
+];
 
 function FormulaForm({ old, fields, taken, onSave, onClose }: { old?: Analysis['formulas'][number]; fields: FieldInfo[]; taken: string[]; onSave: (f: Analysis['formulas'][number]) => void; onClose: () => void }) {
   const [label, setLabel] = useState(old?.label ?? ''), [unit, setUnit] = useState(old?.unit ?? ''), [expr, setExpr] = useState(old?.expr ?? ''), area = useRef<HTMLInputElement>(null);

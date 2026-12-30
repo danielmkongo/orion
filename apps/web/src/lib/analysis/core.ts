@@ -165,3 +165,17 @@ export function rolling(t: Nums, v: Nums, half: number, how: 'mean' | 'median', 
   }
   return out;
 }
+
+/** Slope of a straight line through the readings around each moment, per `ms` of time. Never across a gap. */
+export function slopes(x: Pick<Series, 't' | 'v' | 'step' | 'fast' | 'bucketMs'>, half: number, ms: number): Float64Array {
+  const y = new Float64Array(x.v.length).fill(NaN);
+  for (const [a, b] of stretches(x)) {
+    let lo = a, hi = a, k = 0, st = 0, sv = 0, stt = 0, stv = 0; const T0 = x.t[a], tt = (i: number) => (x.t[i] - T0) / ms, V0 = x.v[a];
+    for (let i = a; i < b; i++) {
+      while (hi < b && x.t[hi] <= x.t[i] + half) { const q = tt(hi), v = x.v[hi] - V0; k++; st += q; sv += v; stt += q * q; stv += q * v; hi++; }
+      while (x.t[lo] < x.t[i] - half) { const q = tt(lo), v = x.v[lo] - V0; k--; st -= q; sv -= v; stt -= q * q; stv -= q * v; lo++; }
+      const d = k * stt - st * st; if (k > 1 && d > 0) y[i] = (k * stv - st * sv) / d;
+    }
+  }
+  return y;
+}

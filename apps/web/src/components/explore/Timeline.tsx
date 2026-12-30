@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } fr
 import { spreadLabels, useWidth, type ChartMarker } from '@/components/charts/LineChart';
 import { DAY, HOUR, MINUTE, exactly, formatDuration, formatMoment, formatTick, formatValue, niceTicks, silences, silenceWords, timeTicks } from '@/components/charts/time';
 import { elapsed } from './runs';
-import { lastBefore, pickLevel, type Piece, type TileStore } from './tiles';
+import { lastBefore, pickLevel, type Piece, type PointStore } from './tiles';
 import type { TimeView } from './view';
 
 export interface TimeLine {
@@ -18,13 +18,15 @@ const PAD = { top: 14, left: 52, right: 16 }, GAP = 16;
 export const ELAPSED = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 30_000, MINUTE, 5 * MINUTE, 15 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 90 * DAY];
 
 /** The scrolling graph. Drawn on a canvas, so it keeps up with a finger while many lines are on screen. */
-export function Timeline({ lines, view, store, height, tz, normalize = false, area = false, markers = [], areas = [], front = null, select = false, onSelect, showXAxis = true, names = true, runs = false, label }: {
-  lines: TimeLine[]; view: TimeView; store: TileStore; height: number; tz: string;
+export function Timeline({ lines, view, store, height, tz, normalize = false, area = false, markers = [], areas = [], front = null, select = false, focus = null, onSelect, showXAxis = true, names = true, runs = false, label }: {
+  lines: TimeLine[]; view: TimeView; store: PointStore; height: number; tz: string;
   normalize?: boolean; area?: boolean; markers?: ChartMarker[]; areas?: TimeArea[];
   /** Line to keep forward, by id. */
   front?: string | null;
   /** Dragging marks a stretch instead of scrolling. Holding Shift does the same. */
   select?: boolean; onSelect?: (from: number, to: number) => void;
+  /** The chosen part. Its edges can always be dragged; while marking, the whole of it can be moved. */
+  focus?: { from: number; to: number } | null;
   showXAxis?: boolean; names?: boolean; runs?: boolean; label: string;
 }) {
   const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), probe = useRef<HTMLSpanElement>(null);
@@ -34,12 +36,12 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
   const right = named ? Math.round(chars * 6.6 + 30) : PAD.right;
   const innerW = Math.max(1, width - PAD.left - right), innerH = height - PAD.top - (showXAxis ? 26 : 8);
 
-  const s = useRef({ y0: NaN, y1: NaN, request: 0, level: 0, levelAt: 0, from: 0, to: 0, movedAt: -Infinity, rest: 0, inks: new Map<string, string>(), near: null as string | null, tip: '', pointerY: null as number | null, drag: null as null | { from: number; to: number } });
+  const s = useRef({ y0: NaN, y1: NaN, request: 0, level: 0, levelAt: 0, from: 0, to: 0, movedAt: -Infinity, rest: 0, inks: new Map<string, string>(), near: null as string | null, tip: '', pointerY: null as number | null, drag: null as null | { from: number; to: number; fresh?: boolean; held?: { at: number; from: number; to: number } } });
   const [tip, setTip] = useState<{ t: number; x: number; rows: Array<{ line: TimeLine; v: number; lo: number; hi: number; range: number; at: number }>; note: string } | null>(null);
 
   // Everything the drawing needs, always the newest, without tearing down the listeners.
-  const now = useRef({ lines, normalize, area, markers, areas, front, width, height, innerW, innerH, named, chars, tz, showXAxis, runs });
-  now.current = { lines, normalize, area, markers, areas, front, width, height, innerW, innerH, named, chars, tz, showXAxis, runs };
+  const now = useRef({ lines, normalize, area, markers, areas, front, focus, width, height, innerW, innerH, named, chars, tz, showXAxis, runs });
+  now.current = { lines, normalize, area, markers, areas, front, focus, width, height, innerW, innerH, named, chars, tz, showXAxis, runs };
 
   const ink = (c: string) => {
     let known = s.current.inks.get(c);
@@ -132,7 +134,7 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
       g.fillStyle = dim; g.textAlign = 'center'; g.fillText(q.open === 'start' && !p.runs && q.to > view.min + Math.min(MINUTE, view.least) ? `No ${word}` : words.text, 0, 0); g.restore();
     }
     /* time that is still loading */
-    const holes = parts.flatMap(x => x.piece.missing.map(([a, b]) => [Math.max(from, a - x.o), Math.min(to, b - x.o, x.l.length ?? Infinity)] as const)).filter(([a, b]) => b > a);
+    const holes = parts.filter(x => !x.piece.idle).flatMap(x => x.piece.missing.map(([a, b]) => [Math.max(from, a - x.o), Math.min(to, b - x.o, x.l.length ?? Infinity)] as const)).filter(([a, b]) => b > a);
     if (holes.length) {
       const a = X(Math.max(Math.min(...holes.map(h => h[0])), p.runs ? 0 : view.min)), b = X(Math.max(...holes.map(h => h[1])));
       if (b - a > 2) {
@@ -178,7 +180,14 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
       g.globalAlpha = 0.45; g.beginPath(); g.moveTo(x, PAD.top); g.lineTo(x, base); g.stroke(); g.globalAlpha = 1;
       g.beginPath(); g.moveTo(x - 5, PAD.top - 4); g.lineTo(x + 5, PAD.top - 4); g.lineTo(x, PAD.top + 4); g.fill();
     }
-    if (m.drag) { const a = X(Math.min(m.drag.from, m.drag.to)), b = X(Math.max(m.drag.from, m.drag.to)); g.fillStyle = hot; g.globalAlpha = 0.14; g.fillRect(a, PAD.top, b - a, p.innerH); g.globalAlpha = 1; }
+    const chosen = m.drag ?? p.focus;
+    if (chosen) { // the rest steps back, so the chosen part stands out without being painted over
+      const t0 = Math.min(chosen.from, chosen.to), t1 = Math.max(chosen.from, chosen.to), a = Math.max(PAD.left, Math.min(edge, X(t0))), b = Math.max(PAD.left, Math.min(edge, X(t1)));
+      g.fillStyle = ink('hsl(var(--bg))'); g.globalAlpha = 0.62; g.fillRect(PAD.left, PAD.top - 6, a - PAD.left, p.innerH + 6); g.fillRect(b, PAD.top - 6, edge - b, p.innerH + 6);
+      g.fillStyle = hot; g.globalAlpha = 0.05; g.fillRect(a, PAD.top, b - a, p.innerH); g.globalAlpha = 1;
+      for (const [t, x] of [[t0, X(t0)], [t1, X(t1)]]) if (t >= from && t <= to) { g.fillRect(x - 1, PAD.top, 2, p.innerH); g.beginPath(); g.roundRect(x - 4, PAD.top + p.innerH / 2 - 15, 8, 30, 2); g.fill(); g.fillStyle = ink('hsl(var(--bg))'); g.fillRect(x - 1.5, PAD.top + p.innerH / 2 - 6, 1, 12); g.fillRect(x + 0.5, PAD.top + p.innerH / 2 - 6, 1, 12); g.fillStyle = hot; }
+      const words = formatDuration(t1 - t0), w = g.measureText(words).width + 14; if (b - a > w + 14) { const x = (a + b) / 2; g.fillRect(x - w / 2, PAD.top, w, 18); g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(words, x, PAD.top + 9.5); }
+    }
     const first = read.find(Boolean);
     if (c != null && c >= from && c <= to && !m.drag) {
       const x = first ? first.x : X(c);
@@ -234,18 +243,27 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
   const timeAt = (clientX: number) => { const box = canvas.current!.getBoundingClientRect(); return view.from + ((Math.min(Math.max(clientX - box.left, PAD.left), PAD.left + innerW) - PAD.left) / innerW) * view.span; };
   const gapOf = () => { const [a, b] = [...hands.current.values()]; return Math.max(20, Math.abs(a.x - b.x)); };
 
+  /** Which part of the chosen stretch is under the pointer. */
+  const grip = (e: PointerEvent): 'from' | 'to' | 'all' | null => {
+    if (!focus || !onSelect) return null; const x = e.clientX - canvas.current!.getBoundingClientRect().left, at = (t: number) => PAD.left + ((t - view.from) / view.span) * innerW, near = e.pointerType === 'touch' ? 18 : 8, a = Math.abs(x - at(focus.from)), b = Math.abs(x - at(focus.to));
+    return Math.min(a, b) <= near ? (a < b ? 'from' : 'to') : select && x > at(focus.from) && x < at(focus.to) ? 'all' : null;
+  };
   const down = (e: PointerEvent) => {
     if (e.button) return;
     view.halt(); hands.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     canvas.current!.setPointerCapture(e.pointerId);
     if (hands.current.size === 2) { s.current.drag = null; hold.current = { x: 0, from: view.from, to: view.to, moved: true, trail: [], gap: gapOf() }; return; }
-    if (onSelect && (select || e.shiftKey)) { const t = timeAt(e.clientX); s.current.drag = { from: t, to: t }; return again(); }
+    const held = e.shiftKey ? null : grip(e), t = timeAt(e.clientX);
+    if (held && focus) { s.current.drag = held === 'all' ? { ...focus, held: { at: t, ...focus } } : { from: held === 'from' ? focus.to : focus.from, to: t }; return again(); }
+    if (onSelect && (select || e.shiftKey)) { s.current.drag = { from: t, to: t, fresh: true }; return again(); }
     hold.current = { x: e.clientX, from: view.from, to: view.to, moved: false, trail: [[performance.now(), e.clientX]], gap: 0 };
   };
   const move = (e: PointerEvent) => {
     if (hands.current.has(e.pointerId)) hands.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const h = hold.current;
-    if (s.current.drag) { s.current.drag.to = timeAt(e.clientX); return again(); }
+    const g = s.current.drag;
+    if (g) { const t = timeAt(e.clientX); if (g.held) { g.from = g.held.from + t - g.held.at; g.to = g.held.to + t - g.held.at; } else g.to = t; return again(); }
+    if (!h) { const over = grip(e); canvas.current!.style.cursor = over === 'all' ? 'move' : over ? 'ew-resize' : ''; }
     if (h?.gap && hands.current.size === 2) {
       const [a, b] = [...hands.current.values()], span = (h.to - h.from) * (h.gap / gapOf()), box = canvas.current!.getBoundingClientRect(), share = ((a.x + b.x) / 2 - box.left - PAD.left) / innerW, mid = h.from + share * (h.to - h.from);
       return view.set(mid - share * span, mid + (1 - share) * span);
@@ -260,7 +278,7 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
   };
   const up = (e: PointerEvent) => {
     hands.current.delete(e.pointerId); const d = s.current.drag, h = hold.current;
-    if (d) { s.current.drag = null; again(); if (Math.abs(d.to - d.from) > view.span * 0.01) onSelect?.(Math.min(d.from, d.to), Math.max(d.from, d.to)); return; }
+    if (d) { s.current.drag = null; again(); if (Math.abs(d.to - d.from) > view.span * (d.fresh ? 0.01 : 0.002) || d.held) onSelect?.(Math.min(d.from, d.to), Math.max(d.from, d.to)); return; }
     if (hands.current.size) { const [rest] = hands.current.values(); hold.current = { x: rest.x, from: view.from, to: view.to, moved: true, trail: [[performance.now(), rest.x]], gap: 0 }; return; }
     hold.current = null; if (!h) return;
     if (!h.moved) { s.current.pointerY = null; return view.point(timeAt(e.clientX)); }

@@ -42,8 +42,8 @@ describe('which tools suit which data', () => {
   const top = (all: Info[], n = 3) => match(ctx(all)).filter(m => m.fit.state === 'best').sort((a, b) => a.fit.rank - b.fit.rank).slice(0, n).map(m => m.tool.id);
   it('never offers power tools for temperature, and says what they need', () => {
     const t = [info('temp', 'temperature', { unit: '°C' })];
-    for (const id of ['energy', 'quality-ac', 'powerfactor', 'phases', 'severity', 'envelope', 'bearing', 'orders', 'motion', 'waterfall', 'total', 'correlation', 'coherence']) { expect(state(t, id).state, id).toBe('no'); expect(state(t, id).why.length, id).toBeGreaterThan(10); }
-    expect(state(t, 'energy').why).toBe('Needs power in W or kW, or an energy meter in kWh'); expect(top(t)).toContain('limit');
+    for (const id of ['energy', 'quality-ac', 'powerfactor', 'phases', 'severity', 'envelope', 'bearing', 'orders', 'motion', 'waterfall', 'correlation', 'coherence']) { expect(state(t, id).state, id).toBe('no'); expect(state(t, id).why.length, id).toBeGreaterThan(10); }
+    expect(state(t, 'energy').why).toBe('Needs power in W or kW, or an energy meter in kWh'); expect(top(t)).toContain('limit'); expect(state(t, 'total')).toMatchObject({ state: 'ok', why: expect.stringContaining('°C·h') }); // integrating is allowed for anything, only not recommended
   });
   it('puts the right tools first for each kind of data', () => {
     const v = { fast: true, step: 0.3125 };

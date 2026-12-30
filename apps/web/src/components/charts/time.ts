@@ -151,7 +151,7 @@ export function formatValue(v: number | null | undefined, range?: number): strin
   // Coordinates and small voltages need more digits than temperatures do.
   const scale = range && range > 0 ? range : abs;
   const digits = scale >= 100 ? 0 : scale >= 10 ? 1 : scale >= 1 ? 2 : scale >= 0.1 ? 3 : 4;
-  return v.toFixed(digits);
+  const text = v.toFixed(digits); return /^-0(\.0+)?$/.test(text) ? text.slice(1) : text; // never “-0.00”
 }
 
 /* ── Series ─────────────────────────────────────────────── */

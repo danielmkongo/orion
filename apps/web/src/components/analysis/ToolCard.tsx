@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FileSpreadsheet, SlidersHorizontal, X } from 'lucide-react';
+import { Copy, FileSpreadsheet, SlidersHorizontal, X } from 'lucide-react';
 import { exactly, formatDuration, formatMoment, formatValue } from '@/components/charts/time';
 import { Select } from '@/components/ui/Select';
 import { work } from '@/lib/analysis/load';
@@ -7,16 +7,17 @@ import { fill, suits } from '@/lib/analysis/tools';
 import { TooLittle, type Ctx, type Figure, type Info, type Param, type Result, type Series, type Setting, type Tool } from '@/lib/analysis/types';
 import { resultCsv, save } from './export';
 import { useReadings, type Source } from './data';
+import { Glyph } from './glyphs';
 import { Plot } from './Plot';
 
 const LEAVE = '-';
 export interface CardProps {
   tool: Tool; params: Record<string, Setting>; ctx: Ctx; infos: Map<string, Info>; sources: Map<string, Source>; slow: Record<string, string[]>;
-  tz: string; onParams: (p: Record<string, Setting>) => void; onRemove: () => void; onShow: (t: number) => void;
+  tz: string; onParams: (p: Record<string, Setting>) => void; onRemove: () => void; onAgain: () => void; onShow: (t: number) => void;
 }
 
 /** One tool at work: what it takes, its settings, and what it found. */
-export function ToolCard({ tool, params, ctx, infos, sources, slow, tz, onParams, onRemove, onShow }: CardProps) {
+export function ToolCard({ tool, params, ctx, infos, sources, slow, tz, onParams, onRemove, onAgain, onShow }: CardProps) {
   const { from, to } = ctx, [more, setMore] = useState(false);
   /* What goes in: a parameter a person chose, or else the one that suits the tool best. */
   const input = useMemo(() => {
@@ -62,15 +63,16 @@ export function ToolCard({ tool, params, ctx, infos, sources, slow, tz, onParams
   const cutShort = [...new Map((found?.used ?? []).map(s => [s.id, s])).values()].flatMap(s => (s.bucketMs ? [`${s.label}: there are ${s.total.toLocaleString('en-GB')} readings here, so averages of ${formatDuration(s.bucketMs)} were used. Zoom in for every reading.`] : s.total > s.v.length + 1 ? [`${s.label}: the newest ${s.v.length.toLocaleString('en-GB')} of ${s.total.toLocaleString('en-GB')} samples were used. Zoom in to choose others.`] : []));
   return (
     <section className={`bench-card ${busy || stale ? 'is-busy' : ''}`} aria-busy={busy || loading}>
-      <header><div><h3>{tool.name}</h3><p>{tool.line}</p></div>
+      <header><Glyph id={tool.id} /><div><h3>{tool.name}</h3><p>{tool.line}</p></div>
         <div className="bench-card-tools">{r && <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Save the result as a spreadsheet (CSV)" aria-label={`Save as CSV: ${tool.name}`} onClick={() => save(resultCsv(tool.name, `${name ? `${name}, ` : ''}${formatMoment(from, tz, exactly(span))} to ${formatMoment(to, tz, exactly(span))} (${tz})`, r, tz), `${tool.name} ${name}.csv`)}><FileSpreadsheet size={14} /></button>}
+          <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Open another one, to compare settings or parameters" aria-label={`Open another ${tool.name}`} onClick={onAgain}><Copy size={13} /></button>
           <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Close" aria-label={`Close ${tool.name}`} onClick={onRemove}><X size={14} /></button></div></header>
 
       {(tool.takes !== 'many' || fields.length > 0) && <div className="bench-set">
         {tool.takes === 'one' && ctx.all.length > 1 && <label><span>Parameter</span><Select size="sm" value={input.x ?? ''} onChange={v => set('@x', v)} options={all.map(x => { const f = tool.fit(x, ctx); return { value: x.id, label: x.label, disabled: f.state === 'no' && x.id !== input.x }; })} /></label>}
         {Array.isArray(tool.takes) && tool.takes.map(q => <label key={q.id} title={q.hint}><span>{q.label}</span><Select size="sm" value={input[q.id] ?? LEAVE} placeholder="Choose" onChange={v => set(`@${q.id}`, v)} options={[...(q.optional ? [{ value: LEAVE, label: tool.shift ? 'Itself' : 'None' }] : input[q.id] ? [] : [{ value: LEAVE, label: 'Choose', disabled: true }]), ...options(all.filter(x => suits(q, x)))]} /></label>)}
-        {fields.slice(0, more ? 99 : 3).map(f => <Field key={f.id} param={f} value={values[f.id]} onChange={v => set(f.id, v)} />)}
-        {fields.length > 3 && <button type="button" className="btn btn-ghost btn-sm" aria-expanded={more} onClick={() => setMore(!more)}><SlidersHorizontal size={13} /> {more ? 'Fewer settings' : 'More settings'}</button>}
+        {fields.slice(0, more ? 99 : tool.shown ?? 3).map(f => <Field key={f.id} param={f} value={values[f.id]} onChange={v => set(f.id, v)} />)}
+        {fields.length > (tool.shown ?? 3) && <button type="button" className="btn btn-ghost btn-sm" aria-expanded={more} onClick={() => setMore(!more)}><SlidersHorizontal size={13} /> {more ? 'Fewer settings' : 'More settings'}</button>}
       </div>}
 
       {fit.state === 'no' ? <p className="bench-note">{fit.why}.</p> : missing.length ? <p className="bench-note">This needs {missing.map(q => q.label.toLowerCase()).join(' and ')}. Choose {missing.length > 1 ? 'them' : 'it'} above, or set the kind of a parameter if Orion took it for something else.</p>
@@ -79,8 +81,8 @@ export function ToolCard({ tool, params, ctx, infos, sources, slow, tz, onParams
         : found.note ? <p className="bench-note" role="status">{found.note}</p>
         : r && <>
           <p className="bench-answer" aria-live="polite">{r.answer}</p>
-          {!!r.figures?.length && <dl className="bench-figures">{r.figures.map((f, i) => <div key={i} className={f.tone ? `is-${f.tone}` : ''} title={f.hint}><dt>{f.label}</dt><dd>{sayFigure(f, tz, span)}{f.unit && typeof f.value === 'number' && !f.kind && <small> {f.unit}</small>}{typeof f.value === 'string' && f.unit && <small> {f.unit}</small>}</dd>{f.hint && <span>{f.hint}</span>}</div>)}</dl>}
           {r.charts?.map((c, i) => <Plot key={`${i}${c.type}`} chart={c} tz={tz} file={`${tool.name} ${c.title}`} onShow={onShow} />)}
+          {!!r.figures?.length && <dl className="bench-figures">{r.figures.map((f, i) => <div key={i} className={f.tone ? `is-${f.tone}` : ''} title={f.hint}><dt>{f.label}</dt><dd>{sayFigure(f, tz, span)}{f.unit && typeof f.value === 'number' && !f.kind && <small> {f.unit}</small>}{typeof f.value === 'string' && f.unit && <small> {f.unit}</small>}</dd>{f.hint && <span>{f.hint}</span>}</div>)}</dl>}
           {r.tables?.filter(t => t.rows.length).map((t, i) => <Rows key={i} table={t} tz={tz} span={span} onShow={onShow} />)}
           {[...(r.notes ?? []), ...cutShort].map(n => <p key={n} className="bench-small">{n}</p>)}
         </>}
@@ -92,17 +94,17 @@ export function ToolCard({ tool, params, ctx, infos, sources, slow, tz, onParams
 const sayFigure = (f: Figure, tz: string, span: number) => (f.value === null ? '—' : typeof f.value === 'string' ? f.value : f.kind === 'time' ? formatMoment(f.value, tz, exactly(span)) : f.kind === 'duration' ? formatDuration(f.value) : formatValue(f.value));
 
 function Rows({ table, tz, span, onShow }: { table: NonNullable<Result['tables']>[number]; tz: string; span: number; onShow: (t: number) => void }) {
-  const [all, setAll] = useState(false), rows = all ? table.rows.slice(0, 500) : table.rows.slice(0, 8);
+  const [all, setAll] = useState(false), rows = all ? table.rows.slice(0, 500) : table.rows.slice(0, 5);
   return (
     <div className="bench-table"><h4>{table.title}</h4><div className="table-responsive"><table className="table"><thead><tr>{table.head.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
       <tbody>{rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j} className={typeof v === 'number' ? 'num' : ''}>{v === null ? '—' : typeof v === 'string' ? v : table.kinds?.[j] === 'time' ? <button type="button" className="over-link" title="Show it in the graph" onClick={() => onShow(v)}>{formatMoment(v, tz, exactly(span))}</button> : table.kinds?.[j] === 'duration' ? formatDuration(v) : formatValue(v)}</td>)}</tr>)}</tbody></table></div>
-      {table.rows.length > 8 && <button type="button" className="over-link" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${table.rows.length}`}</button>}</div>
+      {table.rows.length > 5 && <button type="button" className="over-link" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${table.rows.length}`}</button>}</div>
   );
 }
 
 const write = (v: Setting) => (v === undefined || v === null || (typeof v === 'number' && !Number.isFinite(v)) ? '' : String(v)); // no number yet means the tool finds one itself
 /** A setting. Typing is applied after a short pause, so a half-typed number does not start a calculation. */
-function Field({ param: p, value, onChange }: { param: Param; value: Setting; onChange: (v: Setting) => void }) {
+export function Field({ param: p, value, onChange }: { param: Param; value: Setting; onChange: (v: Setting) => void }) {
   const [text, setText] = useState(write(value)), timer = useRef(0), typed = useRef(false);
   useEffect(() => { if (!typed.current) setText(write(value)); }, [value]);
   useEffect(() => () => clearTimeout(timer.current), []);

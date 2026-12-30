@@ -2,21 +2,21 @@ import { even, limits } from '../core';
 import { overTime, peaks, spectrum } from '../dsp';
 import { is } from '../kinds';
 import { TooLittle, best, no, ok, type Chart, type Info, type Series, type Tool } from '../types';
-import { DAY, HOUR, dur, hz, pace, pick, plural, round, val } from './common';
+import { DAY, HOUR, dur, hz, num, pace, pick, plural, round, val } from './common';
 
 const flat = (x: Series) => { const [a, b] = limits(x.v); if (a === b) throw new TooLittle(`${x.label} never changes here, so it has no frequencies.`); };
 const up = (x: Info) => !is(x, 'counter', 'energy');
 const detail = (x?: Info) => pick('size', 'Detail', x?.fast ? '4096' : '64', x?.fast ? [['512', 'Rough, very steady'], ['1024', 'Rough'], ['4096', 'Normal'], ['16384', 'Fine'], ['65536', 'Very fine, needs more data']] : [['16', 'Short pieces'], ['64', 'Normal'], ['256', 'Long pieces']], 'Finer detail needs longer pieces of data');
 /** Fast signals are read in hertz, slow ones by how long a cycle takes. */
-export function spectrumChart(x: Series, f: ArrayLike<number>, y: ArrayLike<number>, title: string, label: string, unit: string, marks: Array<{ f: number; label: string }> = [], log = false): Chart {
+export function spectrumChart(x: Series, f: ArrayLike<number>, y: ArrayLike<number>, title: string, label: string, unit: string, marks: Array<{ f: number; label: string }> = [], log = false, zero = true): Chart {
   const on: number[] = []; for (let i = 0; i < f.length; i++) if (f[i] > 0) on.push(i); if (!x.fast) on.reverse();
-  return { type: 'line', title, x: x.fast ? { label: 'Frequency', unit: 'Hz', kind: log ? 'log' : 'number' } : { label: 'Length of the cycle', kind: 'period' }, y: { label, unit }, traces: [{ name: label, x: on.map(i => (x.fast ? f[i] : 1000 / f[i])), y: on.map(i => y[i]) }], marks: marks.map(m => ({ x: x.fast ? m.f : 1000 / m.f, label: m.label, tone: 'info' as const })), zero: true };
+  return { type: 'line', title, x: x.fast ? { label: 'Frequency', unit: 'Hz', kind: log ? 'log' : 'number' } : { label: 'Length of the cycle', kind: 'period' }, y: { label, unit }, traces: [{ name: label, x: on.map(i => (x.fast ? f[i] : 1000 / f[i])), y: on.map(i => y[i]) }], marks: marks.map(m => ({ x: x.fast ? m.f : 1000 / m.f, label: m.label, tone: 'info' as const })), zero };
 }
 const dB = (z: Float32Array[], floor = -80) => { let top = 0; for (const r of z) for (const v of r) if (v > top) top = v; return z.map(r => Float32Array.from(r, v => (Number.isNaN(v) ? NaN : Math.max(floor, 10 * Math.log10(v / (top || 1) + 1e-30))))); };
 
 export const frequency: Tool[] = [
   {
-    id: 'spectrum', name: 'Spectrum', group: 'Frequency', takes: 'one', words: 'fft fourier psd frequency amplitude harmonics',
+    id: 'spectrum', name: 'Spectrum (FFT)', group: 'Frequency', takes: 'one', words: 'fft fourier frequency amplitude harmonics',
     line: 'Which frequencies are in the signal and how strong each one is.', when: 'For vibration, current and sound; for slow data it shows daily and other rhythms.',
     method: 'Fast samples: overlapping pieces with a Hann window, averaged (Welch), after removing the middle value and slope. Slow readings: the whole stretch at once, or Lomb–Scargle when there are gaps.',
     params: x => [...(x?.fast ? [detail(x)] : []), pick('show', 'Show', 'height', [['height', 'Height of each wave'], ['power', 'Power density']]), ...(x?.fast ? [pick('axis', 'Frequency axis', 'even', [['even', 'Even'], ['log', 'Logarithmic']])] : [])],
@@ -24,7 +24,27 @@ export const frequency: Tool[] = [
     run: ({ x, num, say }) => {
       flat(x); const s = spectrum(x, num('size', 4096)), p = peaks(s, 8), power = say('show', 'height') === 'power', top = p[0];
       return { answer: top ? `The strongest wave is ${pace(top.f)}, with a height of ${val(top.amp, x.unit)}.${p[1] ? ` Next comes ${pace(p[1].f)}.` : ''}` : 'No single frequency stands out: this looks like noise.', figures: [{ label: x.fast ? 'Strongest frequency' : 'Strongest cycle', value: top ? (x.fast ? round(top.f, 5) : 1000 / top.f) : null, unit: x.fast ? 'Hz' : undefined, kind: x.fast ? undefined : 'duration' }, { label: 'Its height (zero to peak)', value: top ? round(top.amp, 4) : null, unit: x.unit }, { label: x.fast ? 'Highest frequency measured' : 'Shortest cycle measured', value: x.fast ? round(s.fs / 2, 5) : 2000 / s.fs, unit: x.fast ? 'Hz' : undefined, kind: x.fast ? undefined : 'duration' }, ...(x.fast ? [{ label: 'Detail', value: round(s.df, 3), unit: 'Hz' }, { label: 'Pieces averaged', value: s.averages }] : [])],
-        charts: [spectrumChart(x, s.f, power ? s.psd : s.amp, `Spectrum of ${x.label}`, power ? 'Power density' : 'Height', power ? `${x.unit || '1'}²/Hz` : x.unit, p.slice(0, 5).map(q => ({ f: q.f, label: x.fast ? hz(q.f) : dur(1000 / q.f) })), say('axis', 'even') === 'log')], notes: s.note ? [s.note] : [] };
+        charts: [spectrumChart(x, s.f, power ? s.psd : s.amp, `Spectrum of ${x.label}`, power ? 'Power density' : 'Height', power ? `${x.unit || '1'}²/Hz` : x.unit, p.slice(0, 5).filter(q => q.amp >= p[0].amp * 0.05).map(q => ({ f: q.f, label: x.fast ? hz(q.f) : dur(1000 / q.f) })), say('axis', 'even') === 'log')], notes: s.note ? [s.note] : [] };
+    },
+  },
+  {
+    id: 'psd', name: 'Power spectral density (PSD)', group: 'Frequency', takes: 'one', words: 'psd fft welch power density noise floor nyquist decibel db band',
+    line: 'How the power of the signal is spread over the frequencies, in dB or per hertz.', when: 'To compare noise and vibration between machines or measurements, whatever their length.',
+    method: 'Hann window. Fast samples are averaged over overlapping pieces (Welch); slow readings are taken as a whole. The area under the curve is the square of the RMS, so the RMS of any band can be read from it. 0 dB is one unit squared per hertz.',
+    params: x => [pick('scale', 'Scale', 'db', [['db', 'Decibels (dB)'], ['plain', 'Per hertz']]), ...(x?.fast ? [detail(x), pick('axis', 'Frequency axis', 'even', [['even', 'Even'], ['log', 'Logarithmic']]), num('lo', 'Band from', NaN, { unit: 'Hz', min: 0, hint: 'Empty starts at the lowest frequency' }), num('hi', 'Band to', NaN, { unit: 'Hz', min: 0, hint: 'Empty goes to the highest frequency' })] : [])],
+    fit: x => (!up(x) ? no('Needs a parameter that moves up and down') : is(x, 'state') ? no('Needs a measured value, not on and off') : x.fast ? best(is(x, 'vibration', 'velocity', 'sound') ? 4.5 : 5.5, 'shows how power is spread over frequency, and the noise floor') : ok('')),
+    run: ({ x, num: n, say }) => {
+      flat(x); const s = spectrum(x, n('size', 4096)), p = peaks(s, 8), top = p[0], db = say('scale', 'db') === 'db', on = s.psd.subarray(1), max = on.reduce((a, b) => Math.max(a, b), 0), nyq = s.fs / 2, lo = Math.max(0, n('lo', 0)), hi = Math.min(nyq, n('hi', nyq)); if (!(hi > lo)) throw new TooLittle('The band must end above where it starts.');
+      let inside = 0, all = 0; for (let i = 1; i < s.f.length; i++) { all += s.psd[i]; if (s.f[i] >= lo && s.f[i] <= hi) inside += s.psd[i]; } const floor = [...on].sort((a, b) => a - b)[on.length >> 1], say10 = (v: number) => Math.max(10 * Math.log10(max) - 120, 10 * Math.log10(v + 1e-300)), u = `${x.unit || '1'}²/Hz`, part = lo > 0 || hi < nyq;
+      return {
+        answer: top ? `Most power sits at ${pace(top.f)}, ${val(say10(s.psd[top.i]) - say10(floor))} dB above the noise floor.${part ? ` The band from ${hz(lo)} to ${hz(hi)} holds ${val((100 * inside) / all)}% of all power.` : ''}` : 'The power is spread evenly: this looks like noise.',
+        figures: [
+          ...(x.fast ? [{ label: 'Strongest frequency', value: top ? round(top.f, 5) : null, unit: 'Hz' }] : []), { label: x.fast ? 'One wave of it takes' : 'Strongest cycle', value: top ? 1000 / top.f : null, kind: 'duration' as const },
+          { label: part ? 'RMS in the band' : 'RMS of all frequencies', value: s.how === 'lomb' ? null : round(Math.sqrt(inside * s.df), 4), unit: x.unit }, { label: 'Noise floor (median)', value: round(10 * Math.log10(floor + 1e-300), 4), unit: 'dB' },
+          ...(x.fast ? [{ label: 'Sampling speed', value: round(s.fs, 5), unit: 'Hz' }, { label: 'Highest frequency (Nyquist)', value: round(nyq, 5), unit: 'Hz' }] : [{ label: 'Usual interval', value: 1000 / s.fs, kind: 'duration' as const }, { label: 'Shortest cycle (Nyquist)', value: 1000 / nyq, kind: 'duration' as const }]), { label: 'Pieces averaged', value: s.averages },
+        ],
+        charts: [spectrumChart(x, s.f, db ? Float64Array.from(s.psd, say10) : s.psd, `PSD of ${x.label}`, 'Power density', db ? `dB, 0 = 1 ${u}` : u, p.slice(0, 5).filter(q => q.amp >= p[0].amp * 0.05).map(q => ({ f: q.f, label: x.fast ? hz(q.f) : dur(1000 / q.f) })), say('axis', 'even') === 'log', !db)], notes: s.note ? [s.note] : [],
+      };
     },
   },
   {

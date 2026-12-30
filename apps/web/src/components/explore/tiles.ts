@@ -22,7 +22,9 @@ export function lastBefore(points: SeriesPoint[], t: number): number {
   return lo - 1;
 }
 
-export interface Piece { points: SeriesPoint[]; quiet: number; missing: Array<[number, number]>; failed: boolean }
+export interface Piece { points: SeriesPoint[]; quiet: number; missing: Array<[number, number]>; failed: boolean; /** What is missing is not on its way: it was never worked out. */ idle?: boolean }
+/** Where the graph gets its points from. */
+export type PointStore = Pick<TileStore, 'version' | 'subscribe' | 'want' | 'points'>;
 interface Tile { device: string; level: number; index: number; data: Map<string, SeriesPoint[]>; asked: Set<string>; flying: Set<string>; stale: boolean; retryAt: number; used: number }
 type Fetch = (device: string, fields: string[], from: number, to: number, points: number) => Promise<Pick<Timeseries, 'series'>>;
 
@@ -114,7 +116,9 @@ export class TileStore {
     }
     const steps: number[] = []; for (let i = 1; i < out.length; i++) steps.push(out[i][0] - out[i - 1][0]);
     const usual = steps.sort((a, b) => a - b)[steps.length >> 1] ?? 0;
-    const piece = { points: out, quiet: quietAfter(usual, widest), missing, failed };
+    // Fast samples fill every column, so a few empty columns already are a pause.
+    const full = usual > 0 && usual < 1000 && usual <= widest * 1.01;
+    const piece = { points: out, quiet: full ? Math.max(usual * 4, widest * 2.5) : quietAfter(usual, widest), missing, failed };
     if (this.read.size > 400) this.read.clear();
     this.read.set(key, { version: this.version, piece });
     return piece;

@@ -5,9 +5,9 @@ import { ELAPSED } from '@/components/explore/Timeline';
 import type { Axis, Chart, Mark } from '@/lib/analysis/types';
 
 /** Draws one result on a canvas, on screen or for a picture file, and says what lies under the pointer. */
-export interface Env { ink: (css: string) => string; tz: string; font: string; dark: boolean; turn: { a: number; b: number } }
+export interface Env { ink: (css: string) => string; tz: string; font: string; dark: boolean; turn: { a: number; b: number; near?: number } }
 export interface Win { from: number; to: number }
-export interface Tip { x: number; y: number; head: string; rows: Array<{ color?: string; name: string; text: string }>; at?: number }
+export interface Tip { x: number; y: number; head: string; rows: Array<{ color?: string; name: string; text: string }>; at?: number; /** Which dot of a cloud. */ dot?: number }
 export interface Geo { left: number; right: number; top: number; bottom: number; full: Win; win: Win; scale: 'line' | 'log'; zooms: boolean; hit: (px: number, py: number) => Tip | null }
 
 const TONE = { warn: 'hsl(var(--warn))', bad: 'hsl(var(--bad))', info: 'hsl(var(--info))', good: 'hsl(var(--good))' };
@@ -20,7 +20,7 @@ export function mix(stops: string[], k: number): [number, number, number] {
   const at = Math.min(0.99999, Math.max(0, k)) * (stops.length - 1), i = Math.floor(at), a = parts(stops[i]), b = parts(stops[i + 1]), f = at - i;
   return [0, 1, 2].map(n => Math.round(a[n] + (b[n] - a[n]) * f)) as [number, number, number];
 }
-export const colorsOf = (chart: Chart): string[] => (chart.type === 'line' ? distinctColors(chart.traces.map((t, i) => seriesColor(t.color ?? i))) : chart.type === 'bars' ? distinctColors(chart.sets.map((_, i) => seriesColor(i))) : []);
+export const colorsOf = (chart: Chart): string[] => (chart.type === 'line' ? distinctColors(chart.traces.map((t, i) => seriesColor(t.color ?? i))) : chart.type === 'bars' ? distinctColors([...chart.sets, ...(chart.curve ? [0] : [])].map((_, i) => seriesColor(i))) : chart.type === 'cloud' && chart.groups ? distinctColors(chart.groups.names.map((_, i) => seriesColor(i))) : []);
 
 const forward = (kind: Axis['kind']) => (kind === 'log' || kind === 'period' ? Math.log10 : (v: number) => v);
 const nameOf = (a: Axis) => `${a.label}${a.unit ? ` (${a.unit})` : ''}`;
@@ -124,8 +124,14 @@ function line(g: CanvasRenderingContext2D, W: number, H: number, c: Extract<Char
   // Where nothing arrived, say so instead of leaving a hole to guess about.
   if (c.x.kind === 'time') { const t = c.traces.findIndex((x, i) => !x.dots && k.pause[i] < Infinity); if (t >= 0) { const x = c.traces[t].x, [s, e] = part[t], dim = env.ink('hsl(var(--muted-fg))'); g.fillStyle = dim; g.textAlign = 'center'; let words = 0; for (let j = s + 1; j < e && words < 40; j++) { if (x[j] - x[j - 1] <= k.pause[t]) continue; const p = X(x[j - 1]), q = X(x[j]); if (q - p < 66) continue; g.fillText(q - p > 160 ? `No signal for ${formatDuration(x[j] - x[j - 1])}` : 'No signal', (Math.max(p, b.left) + Math.min(q, b.right)) / 2, (b.top + b.bottom) / 2); words++; } } }
   for (const l of c.levels ?? []) { const y = Math.round(Y(l.y)) + 0.5; if (y < b.top - 2 || y > b.bottom + 1) continue; g.strokeStyle = toneOf(l.tone, env); g.setLineDash(l.label ? [5, 4] : []); g.lineWidth = 1; g.beginPath(); g.moveTo(b.left, y); g.lineTo(b.right, y); g.stroke(); g.setLineDash([]); if (l.label) { g.fillStyle = env.ink('hsl(var(--fg))'); g.textAlign = 'right'; halo(g, l.label, b.right - 4, y < b.top + 14 ? y + 12 : y - 4, env); } }
-  const taken: Array<[number, number, number]> = [];
-  for (const m of [...(c.marks ?? [])].sort((p, q) => p.x - q.x)) { const x = X(m.x); if (x < b.left - 1 || x > b.right + 1) continue; g.strokeStyle = toneOf(m.tone, env); g.globalAlpha = 0.75; g.setLineDash([3, 3]); g.lineWidth = 1; g.beginPath(); g.moveTo(x, b.top); g.lineTo(x, b.bottom); g.stroke(); g.setLineDash([]); g.globalAlpha = 1; if (!m.label) continue; const w = g.measureText(m.label).width, right = x + w + 8 < b.right; const p = right ? x : x - w - 8, row = [0, 1, 2, 3].find(r => !taken.some(q => q[0] === r && q[1] < p + w + 12 && q[2] > p)); if (row === undefined) continue; taken.push([row, p, p + w + 12]); g.fillStyle = env.ink('hsl(var(--fg))'); g.textAlign = right ? 'left' : 'right'; halo(g, m.label, x + (right ? 4 : -4), b.top + 10 + row * 13, env); }
+  /* The first marks matter most, so they are named first. A name that would cross another name or line is left to the pointer. */
+  const marks = (c.marks ?? []).map(m => ({ m, x: X(m.x) })).filter(q => q.x >= b.left - 1 && q.x <= b.right + 1), taken: Array<{ row: number; from: number; to: number }> = [];
+  g.lineWidth = 1; g.setLineDash([3, 3]); for (const { m, x } of marks) { g.strokeStyle = toneOf(m.tone, env); g.globalAlpha = 0.5; g.beginPath(); g.moveTo(x, b.top); g.lineTo(x, b.bottom); g.stroke(); } g.setLineDash([]); g.globalAlpha = 1;
+  marks.forEach(({ m, x }, n) => {
+    if (!m.label) return; const w = g.measureText(m.label).width, spots = [0, 1].flatMap(row => [{ row, from: x + 4, to: x + 4 + w }, { row, from: x - 4 - w, to: x - 4 }]).filter(q => q.from >= b.left && q.to <= b.right && !taken.some(t => t.row === q.row && t.from < q.to + 8 && t.to > q.from - 8));
+    const spot = spots.find(q => !marks.some((o, k) => k !== n && o.x > q.from - 3 && o.x < q.to + 3)) ?? (n ? undefined : spots[0]); if (!spot) return;
+    taken.push(spot); g.fillStyle = env.ink('hsl(var(--fg))'); g.textAlign = 'left'; halo(g, m.label, spot.from, b.top + 10 + spot.row * 14, env);
+  });
   g.restore();
 
   const span = win.to - win.from, yspan = y1 - y0;
@@ -150,13 +156,14 @@ function halo(g: CanvasRenderingContext2D, text: string, x: number, y: number, e
 
 function bars(g: CanvasRenderingContext2D, W: number, H: number, c: Extract<Chart, { type: 'bars' }>, env: Env): Geo {
   const b = frame(W, H, 58, c.x.label ? 40 : 24), n = c.edges ? c.edges.length - 1 : c.labels!.length, wide = b.right - b.left, inks = colorsOf(c);
-  let lo = 0, hi = 0; for (const s of c.sets) for (const v of s.y) { if (v < lo) lo = v; if (v > hi) hi = v; } for (const l of c.levels ?? []) if (l.y < hi * 2) hi = Math.max(hi, l.y); if (hi === lo) hi = 1;
+  let lo = 0, hi = 0; for (const s of c.sets) for (const v of s.y) { if (v < lo) lo = v; if (v > hi) hi = v; } for (const l of c.levels ?? []) if (l.y < hi * 2) hi = Math.max(hi, l.y); for (const v of c.curve?.y ?? []) if (v > hi) hi = v; if (hi === lo) hi = 1;
   const y1 = hi + (hi - lo) * 0.06, y0 = lo < 0 ? lo - (hi - lo) * 0.06 : 0, Y = (v: number) => b.bottom - ((v - y0) / (y1 - y0)) * (b.bottom - b.top), e = c.edges, X = e ? (v: number) => b.left + ((v - e[0]) / (e[n] - e[0] || 1)) * wide : (v: number) => b.left + ((v + 0.5) / n) * wide;
   const win = e ? { from: e[0], to: e[n] } : { from: 0, to: n };
   axes(g, b, e ? c.x : { label: c.x.label, unit: c.x.unit, kind: 'none' }, c.y, win, X, { from: y0, to: y1 }, Y, env);
   if (!e) { g.save(); g.fillStyle = env.ink('hsl(var(--muted-fg))'); g.textAlign = 'center'; let end = -Infinity; c.labels!.forEach((l, i) => { const w = g.measureText(l).width / 2, x = X(i); if (x - w > end + 8) { g.fillText(l, x, b.bottom + 16); end = x + w; } }); g.restore(); }
   const slot = wide / n, gap = slot > 8 ? 2 : slot > 3 ? 1 : 0, each = Math.min(e ? Infinity : 56, (slot - gap) / c.sets.length);
   c.sets.forEach((s, k) => { g.fillStyle = env.ink(inks[k]); s.y.forEach((v, i) => { if (!Number.isFinite(v) || !v) return; const x = b.left + slot * i + (slot - each * c.sets.length) / 2 + each * k, y = Y(Math.max(0, v)), h = Math.max(1, Math.abs(Y(v) - Y(0))), r = Math.min(4, each / 2, h); g.beginPath(); if (v > 0) g.roundRect(x, y, Math.max(1, each - (c.sets.length > 1 && each > 5 ? 2 : 0)), h, [r, r, 0, 0]); else g.roundRect(x, y, Math.max(1, each), h, [0, 0, r, r]); g.fill(); }); });
+  if (c.curve && e) { g.strokeStyle = env.ink(inks[c.sets.length]); g.lineWidth = 2; g.beginPath(); c.curve.x.forEach((v, i) => g.lineTo(X(v), Y(c.curve!.y[i]))); g.stroke(); g.lineWidth = 1; }
   for (const l of c.levels ?? []) { const y = Y(l.y); if (y < b.top) continue; g.strokeStyle = toneOf(l.tone, env); g.setLineDash([5, 4]); g.beginPath(); g.moveTo(b.left, y); g.lineTo(b.right, y); g.stroke(); g.setLineDash([]); g.fillStyle = env.ink('hsl(var(--fg))'); g.textAlign = 'right'; halo(g, l.label, b.right - 4, y - 4, env); }
   return { ...b, full: win, win, scale: 'line', zooms: false, hit: (px, py) => {
     const i = Math.floor((px - b.left) / slot); if (i < 0 || i >= n || py < b.top - 6 || py > b.bottom + 6) return null; const span = e ? e[1] - e[0] : 1;
@@ -213,11 +220,11 @@ function ridge(g: CanvasRenderingContext2D, W: number, H: number, c: Extract<Cha
 
 function cloud(g: CanvasRenderingContext2D, W: number, H: number, c: Extract<Chart, { type: 'cloud' }>, env: Env): Geo {
   const n = c.points.length / 3, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < c.points.length; i++) { const v = c.points[i], k = i % 3; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
-  const size = Math.min(W, H) * 0.31, ca = Math.cos(env.turn.a), sa = Math.sin(env.turn.a), cb = Math.cos(env.turn.b), sb = Math.sin(env.turn.b), at = (p: number[]) => { const x = p[0] * ca - p[1] * sa, y = p[0] * sa + p[1] * ca, up = p[2] * cb - y * sb, deep = p[2] * sb + y * cb, s = 4.2 / (4.2 + deep); return { x: W / 2 + x * size * s, y: H / 2 - up * size * s, deep, s }; }, unit = (i: number) => [0, 1, 2].map(k => ((c.points[i * 3 + k] - lo[k]) / (hi[k] - lo[k] || 1)) * 2 - 1);
+  const inks = colorsOf(c).map(env.ink), size = Math.min(W, H) * 0.255 * (env.turn.near ?? 1), ca = Math.cos(env.turn.a), sa = Math.sin(env.turn.a), cb = Math.cos(env.turn.b), sb = Math.sin(env.turn.b), at = (p: number[]) => { const x = p[0] * ca - p[1] * sa, y = p[0] * sa + p[1] * ca, up = p[2] * cb - y * sb, deep = p[2] * sb + y * cb, s = 4.2 / (4.2 + deep); return { x: W / 2 + x * size * s, y: H / 2 - up * size * s, deep, s }; }, unit = (i: number) => [0, 1, 2].map(k => ((c.points[i * 3 + k] - lo[k]) / (hi[k] - lo[k] || 1)) * 2 - 1);
   g.strokeStyle = env.ink('hsl(var(--border-strong))'); g.lineWidth = 1; g.globalAlpha = 0.7; for (let a = 0; a < 8; a++) for (let k = 0; k < 3; k++) if (!(a >> k & 1)) { const p = [0, 1, 2].map(q => (a >> q & 1 ? 1 : -1)), q = [...p]; q[k] = 1; const u = at(p), v = at(q); g.beginPath(); g.moveTo(u.x, u.y); g.lineTo(v.x, v.y); g.stroke(); } g.globalAlpha = 1;
   const odd = new Set(c.odd), list = Array.from({ length: n }, (_, i) => ({ i, ...at(unit(i)) })).filter(p => Number.isFinite(p.x)).sort((p, q) => q.deep - p.deep), stops = RAMP[env.dark ? 'dark' : 'light'], r = n > 3000 ? 1.8 : n > 500 ? 2.8 : 4;
-  for (const p of list) { g.fillStyle = `rgb(${mix(stops, 0.25 + (0.75 * p.i) / Math.max(1, n - 1))})`; g.beginPath(); g.arc(p.x, p.y, r * p.s, 0, 7); g.fill(); if (odd.has(p.i)) { g.strokeStyle = env.ink(TONE.bad); g.lineWidth = 1.6; g.beginPath(); g.arc(p.x, p.y, r * p.s + 3.5, 0, 7); g.stroke(); } }
+  for (const p of list) { g.fillStyle = c.groups ? inks[c.groups.of[p.i]] : `rgb(${mix(stops, 0.25 + (0.75 * p.i) / Math.max(1, n - 1))})`; g.beginPath(); g.arc(p.x, p.y, r * p.s, 0, 7); g.fill(); if (odd.has(p.i)) { g.strokeStyle = env.ink(TONE.bad); g.lineWidth = 1.6; g.beginPath(); g.arc(p.x, p.y, r * p.s + 3.5, 0, 7); g.stroke(); } }
   g.fillStyle = env.ink('hsl(var(--fg))'); g.textAlign = 'center'; c.axes.forEach((name, k) => { const p = [-1, -1, -1]; p[k] = 0; const q = at(p), away = Math.hypot(q.x - W / 2, q.y - H / 2) || 1, t = cut(g, name, W * 0.34), w = g.measureText(t).width / 2; halo(g, t, Math.min(W - w - 4, Math.max(w + 4, q.x + ((q.x - W / 2) / away) * 22)), Math.min(H - 6, Math.max(12, q.y + ((q.y - H / 2) / away) * 16 + 4)), env); });
   const span = c.times[n - 1] - c.times[0]; const full = { from: 0, to: 1 };
-  return { left: 0, right: W, top: 0, bottom: H, full, win: full, scale: 'line', zooms: false, hit: (px, py) => { let best: (typeof list)[number] | null = null, far = 14 ** 2; for (const p of list) { const d = (p.x - px) ** 2 + (p.y - py) ** 2; if (d <= far) { far = d; best = p; } } if (!best) return null; const i = best.i; return { x: best.x, y: best.y, head: `${formatMoment(c.times[i], env.tz, exactly(span))}${odd.has(i) ? ', unusual' : ''}`, rows: c.axes.map((name, k) => ({ name, text: formatValue(c.points[i * 3 + k]) })), at: c.times[i] }; } };
+  return { left: 0, right: W, top: 0, bottom: H, full, win: full, scale: 'line', zooms: false, hit: (px, py) => { let best: (typeof list)[number] | null = null, far = 14 ** 2; for (const p of list) { const d = (p.x - px) ** 2 + (p.y - py) ** 2; if (d <= far) { far = d; best = p; } } if (!best) return null; const i = best.i; return { x: best.x, y: best.y, head: `${formatMoment(c.times[i], env.tz, exactly(span))}${odd.has(i) ? ', unusual' : ''}`, dot: i, rows: c.axes.map((name, k) => ({ name, text: formatValue(c.points[i * 3 + k]) })), at: c.times[i] }; } };
 }

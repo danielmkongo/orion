@@ -237,9 +237,11 @@ describe.skipIf(!LOCAL)('api', () => {
       const me = await mongoose.connection.collection('users').findOne({ email: 'alice@example.com' });
       const mate = await signUp('mate'); await mongoose.connection.collection('users').updateOne({ email: 'mate@example.com' }, { $set: { orgId: me!.orgId } });
       const token = (await api('POST', '/auth/login', { body: { email: 'mate@example.com', password: PASSWORD } })).data.accessToken ?? mate.accessToken;
-      const setup = { open: true, tools: [{ id: 'spectrum', params: { window: 'hann', top: 5, bad: { x: 1 } } }], kinds: { [`${device._id}:level`]: 'level' }, formulas: [{ key: 'f_p', label: 'Power', unit: 'W', expr: 'v * i' }, { key: 'bad.key', expr: '1' }], secret: 1 };
+      const setup = { open: true, tools: [{ id: 'spectrum', params: { window: 'hann', top: 5, bad: { x: 1 } } }], kinds: { [`${device._id}:level`]: 'level' }, formulas: [{ key: 'f_p', label: 'Power', unit: 'W', expr: 'v * i' }, { key: 'bad.key', expr: '1' }], secret: 1,
+        steps: [{ id: 'a1', type: 'low', on: 'level', params: { f: 50, per: 's' }, below: true, x: 1 }, { id: 'a2', type: 'int', on: '~a1', params: {} }, { id: 'no way', type: 'low', on: 'level' }, { id: 'a3', type: 'low', on: 'bad.key' }], focus: { from: 1000, to: 2000, x: 1 } };
       expect((await api('PATCH', `/views/${made.data.id}`, { token: a.accessToken, body: { state: state({ analysis: setup }) } })).data.state.analysis).toEqual({
         open: true, auto: false, tools: [{ id: 'spectrum', params: { window: 'hann', top: 5 } }], kinds: setup.kinds, formulas: [setup.formulas[0]],
+        steps: [{ id: 'a1', type: 'low', on: 'level', params: { f: 50, per: 's' }, below: true }, { id: 'a2', type: 'int', on: '~a1', params: {} }], focus: { from: 1000, to: 2000 },
       });
       const seen = async (t: string) => (await api('GET', '/views', { token: t })).data.data.map((v: any) => v.name);
       expect(await seen(token)).toEqual([]);

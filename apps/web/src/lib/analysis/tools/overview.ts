@@ -1,6 +1,7 @@
-import { gapLimit, holds, moments, quantile, rolling, sorted, stretches, thin, fitLine, t975 } from '../core';
+import { gapLimit, holds, mean, moments, quantile, rolling, slopes, sorted, stretches, thin, fitLine, t975 } from '../core';
 import { filter } from '../dsp';
 import { is, toBase } from '../kinds';
+import { area, areaUnit } from '../steps';
 import { TooLittle, best, no, ok, type Info, type Tool } from '../types';
 import { DAY, HOUR, dur, need, nice, num, per, pick, round, spanOf, val, when } from './common';
 
@@ -28,8 +29,8 @@ export const overview: Tool[] = [
     },
   },
   {
-    id: 'spreadout', name: 'Distribution', group: 'Overview', takes: 'one', words: 'histogram bell curve frequency',
-    line: 'How often each value occurs.', when: 'To see whether there is one normal level or several, and how long the tails are.',
+    id: 'spreadout', name: 'Distribution (histogram)', group: 'Overview', takes: 'one', words: 'histogram bell curve frequency',
+    line: 'How often each value occurs, next to the bell curve it would have if it were purely random.', when: 'To see whether there is one normal level or several, and how long the tails are.',
     method: 'Bar width follows Freedman and Diaconis, which suits skewed readings too. The number of bars can be set by hand.',
     params: () => [num('bars', 'Number of bars', 0, { min: 0, max: 200, hint: '0 lets Orion choose' })],
     fit: x => (counts(x) || is(x, 'state') ? no('Needs a parameter that moves up and down') : best(x.fast ? 14 : 9, 'shows whether there is one normal level or several')),
@@ -40,7 +41,8 @@ export const overview: Tool[] = [
       const smooth = y.map((_, i) => (y[i - 2] ?? 0) + 2 * (y[i - 1] ?? 0) + 3 * y[i] + 2 * (y[i + 1] ?? 0) + (y[i + 2] ?? 0)), top = Math.max(...smooth); let humps = 0, low = 0, rising = true;
       for (const v of smooth) { if (rising && v < top * 0.02) low = 0; if (rising) { if (v - low > top * 0.15) { humps++; rising = false; low = v; } else low = Math.min(low, v); } else if (v > low) low = v; else if (low - v > top * 0.15) { rising = true; low = v; } }
       const share = y.map(v => (100 * v) / s.length), at = y.indexOf(Math.max(...y)), edge = (i: number) => lo + ((hi - lo) * i) / k;
-      return { answer: `${x.label} is most often between ${val(edge(at), x.unit)} and ${val(edge(at + 1), x.unit)}.${humps > 1 ? ` There are ${humps} separate levels it tends to stay at.` : ''}`, charts: [{ type: 'bars', title: `How often each value of ${x.label} occurs`, x: { label: x.label, unit: x.unit }, y: { label: 'Share of readings', unit: '%' }, edges: Array.from({ length: k + 1 }, (_, i) => edge(i)), sets: [{ name: x.label, y: share }] }] };
+      const m = moments(x.v), wide = ((hi - lo) / k) * 100, curve = { name: 'Bell curve (normal)', x: Array.from({ length: 121 }, (_, i) => lo + ((hi - lo) * i) / 120), y: Array.from({ length: 121 }, (_, i) => (wide * Math.exp(-0.5 * ((lo + ((hi - lo) * i) / 120 - m.mean) / m.sd) ** 2)) / (m.sd * Math.sqrt(2 * Math.PI))) };
+      return { answer: `${x.label} is most often between ${val(edge(at), x.unit)} and ${val(edge(at + 1), x.unit)}.${humps > 1 ? ` There are ${humps} separate levels it tends to stay at.` : ''}`, charts: [{ type: 'bars', title: `How often each value of ${x.label} occurs`, x: { label: x.label, unit: x.unit }, y: { label: 'Share of readings', unit: '%' }, edges: Array.from({ length: k + 1 }, (_, i) => edge(i)), sets: [{ name: x.label, y: share }], curve }] };
     },
   },
   {
@@ -84,22 +86,14 @@ export const overview: Tool[] = [
     },
   },
   {
-    id: 'rate', name: 'Rate of change', group: 'Overview', takes: 'one', words: 'derivative slope differentiate speed rising falling',
+    id: 'rate', name: 'Rate of change (d/dt)', group: 'Overview', takes: 'one', words: 'derivative slope differentiate speed rising falling',
     line: 'How fast the value rises or falls.', when: 'To find sudden rises, leaks, or heating and cooling speed.',
     method: 'The slope of a straight line through the readings in a window around each moment, which is far calmer than the difference of two readings.',
     params: x => { const p = per(x?.step ?? 60_000); return [num('window', 'Window', nice(((x?.step ?? 60_000) * 6) / p.ms), { unit: p.name, min: 0 })]; },
     fit: x => (is(x, 'state') ? no('Needs a measured value, not on and off') : x.fast && is(x, 'vibration', 'sound', 'voltage', 'current') ? ok('A waveform always changes fast; “Spectrum” says more.') : best(counts(x) ? 3 : 11, counts(x) ? 'turns the meter into how much is used per hour' : 'finds sudden rises and falls')),
     run: ({ x, num: n, tz }) => {
       need(x, 5); const p = per(x.step), half = (n('window', 0) * p.ms) / 2; if (!(half >= x.step * 0.99)) throw new TooLittle(`Choose a window of at least ${dur(x.step * 2)}.`);
-      const y = new Float64Array(x.v.length).fill(NaN), u = `${x.unit || 'per'}${x.unit ? '/' : ' '}${p.name}`;
-      for (const [a, b] of stretches(x)) {
-        let lo = a, hi = a, k = 0, st = 0, sv = 0, stt = 0, stv = 0; const T0 = x.t[a], tt = (i: number) => (x.t[i] - T0) / p.ms, V0 = x.v[a];
-        for (let i = a; i < b; i++) {
-          while (hi < b && x.t[hi] <= x.t[i] + half) { const q = tt(hi), v = x.v[hi] - V0; k++; st += q; sv += v; stt += q * q; stv += q * v; hi++; }
-          while (x.t[lo] < x.t[i] - half) { const q = tt(lo), v = x.v[lo] - V0; k--; st -= q; sv -= v; stt -= q * q; stv -= q * v; lo++; }
-          const d = k * stt - st * st; if (k > 1 && d > 0) y[i] = (k * stv - st * sv) / d;
-        }
-      }
+      const y = slopes(x, half, p.ms), u = `${x.unit || 'per'}${x.unit ? '/' : ' '}${p.name}`;
       let up = -1, down = -1; for (let i = 0; i < y.length; i++) if (Number.isFinite(y[i])) { if (up < 0 || y[i] > y[up]) up = i; if (down < 0 || y[i] < y[down]) down = i; }
       if (up < 0) throw new TooLittle('The readings are too far apart for this window.');
       const span = spanOf(x), line = (word: string, i: number) => `${word} was ${val(Math.abs(y[i]), u)}, ${when(x.t[i], tz, span)}`;
@@ -121,24 +115,25 @@ export const overview: Tool[] = [
     },
   },
   {
-    id: 'total', name: 'Running total', group: 'Overview', takes: 'one', words: 'integral integrate cumulative sum accumulated energy volume amp hours',
+    id: 'total', name: 'Running total (∫ dt)', group: 'Overview', takes: 'one', words: 'integral integrate integration cumulative sum accumulated energy volume amp hours',
     line: 'Adds the value up over time: power into energy, flow into volume, current into charge.', when: 'When what matters is how much there was altogether.',
-    method: 'The area under the line between neighbouring readings. Nothing is added for time without readings, and the result says how much time that was.',
+    method: 'The area under the line between neighbouring readings. Nothing is added for time without readings, and the result says how much time that was. For waves the average is taken off first, or a small offset would grow without end.',
+    params: x => [pick('zero', 'Average first', x?.fast ? 'off' : 'keep', [['keep', 'Keep it'], ['off', 'Take it off']], 'Take it off for vibration and other waves')],
     fit: x => (is(x, 'power') ? best(4, 'adds power up into energy') : is(x, 'flow') ? best(1, 'adds flow up into volume') : is(x, 'current') && !x.fast ? best(8, 'adds current up into charge (Ah)')
-      : is(x, 'vibration') ? no('For acceleration use “Velocity and movement”, which keeps small errors from piling up') : no(`Adding up ${x.kind === 'other' ? 'this parameter' : x.kind} over time has no meaning. Needs power, flow or current`)),
-    run: ({ x }) => {
-      need(x, 2); const k = toBase(x.unit, x.kind), flow = /\/(s|min|h|hr)$/i.exec(x.unit), [unit, scale, ms] = x.kind === 'power' ? ['kWh', k / 1000, HOUR] : x.kind === 'current' ? ['Ah', k, HOUR] : [flow ? x.unit.replace(/\/.*$/, '') : /lpm/i.test(x.unit) ? 'L' : /gpm/i.test(x.unit) ? 'gal' : 'units', 1, flow?.[1] === 's' ? 1000 : flow && /^h/i.test(flow[1]) ? HOUR : 60_000];
-      const y = new Float64Array(x.v.length), limit = gapLimit(x); let sum = 0, silent = 0;
-      for (let i = 1; i < y.length; i++) { const d = x.t[i] - x.t[i - 1]; if (d <= limit) sum += (((x.v[i] + x.v[i - 1]) / 2) * d * scale) / ms; else silent += d; y[i] = sum; }
-      const span = spanOf(x), heard = span - silent;
-      return { answer: `${x.label} adds up to ${val(sum, unit)} in ${dur(heard)}.${silent > span * 0.02 ? ` Another ${dur(silent)} had no readings and is not counted.` : ''}`, figures: [{ label: 'Total', value: round(sum), unit }, { label: 'Measured time', value: heard, kind: 'duration' }, { label: 'Without readings', value: silent, kind: 'duration', tone: silent > span * 0.1 ? 'warn' : undefined }, { label: 'On average per day', value: heard > HOUR ? round((sum / heard) * DAY) : null, unit }], charts: [{ type: 'line', title: 'Running total', x: { label: 'Time', kind: 'time' }, y: { label: 'Total', unit }, traces: [{ name: 'Total', x: x.t, y }], zero: true }] };
+      : counts(x) ? no('A meter is a total already. “Rate of change” turns it back into use per hour') : is(x, 'state') ? no('Needs a measured value. “On and off cycles” adds up running time') : is(x, 'vibration') ? ok('“Velocity and movement” gives speed in mm/s, without the drift of adding up.') : ok(`Works on any number; the total of ${x.kind === 'other' ? 'this' : x.kind} is in ${areaUnit(x.unit, per(x.step).name as 'h').unit}.`)),
+    run: ({ x, say }) => {
+      need(x, 2); const k = toBase(x.unit, x.kind), own = x.kind === 'power' || x.kind === 'current', a = areaUnit(x.unit, per(x.step).name as 's' | 'min' | 'h'), [unit, scale, ms] = x.kind === 'power' ? ['kWh', k / 1000, HOUR] : own ? ['Ah', k, HOUR] : [a.unit, 1, a.ms];
+      const off = say('zero', x.fast ? 'off' : 'keep') === 'off', y = area(x, ms / scale, off ? mean(x.v) : 0), limit = gapLimit(x), sum = y[y.length - 1]; let silent = 0; for (let i = 1; i < y.length; i++) { const d = x.t[i] - x.t[i - 1]; if (d > limit) silent += d; }
+      const span = spanOf(x), heard = span - silent, title = off ? `${x.label}, added up around its average` : 'Running total';
+      if (off) { const m = moments(y); return { answer: `Added up around its average, ${x.label} swings between ${val(m.min, unit)} and ${val(m.max, unit)}.`, figures: [{ label: 'Lowest', value: round(m.min), unit }, { label: 'Highest', value: round(m.max), unit }, { label: 'RMS', value: round(m.rms), unit }, { label: 'Average taken off', value: round(mean(x.v)), unit: x.unit }], charts: [{ type: 'line', title, x: { label: 'Time', kind: 'time' }, y: { label: 'Total', unit }, traces: [{ name: 'Total', x: x.t, y }] }] }; }
+      return { answer: `${x.label} adds up to ${val(sum, unit)} in ${dur(heard)}.${silent > span * 0.02 ? ` Another ${dur(silent)} had no readings and is not counted.` : ''}`, figures: [{ label: 'Total', value: round(sum), unit }, { label: 'Measured time', value: heard, kind: 'duration' }, { label: 'Without readings', value: silent, kind: 'duration', tone: silent > span * 0.1 ? 'warn' : undefined }, { label: 'On average per day', value: heard > HOUR ? round((sum / heard) * DAY) : null, unit }], charts: [{ type: 'line', title, x: { label: 'Time', kind: 'time' }, y: { label: 'Total', unit }, traces: [{ name: 'Total', x: x.t, y }], zero: true }] };
     },
   },
   {
     id: 'filter', name: 'Filter', group: 'Frequency', takes: 'one', words: 'low pass high pass band pass notch stop butterworth noise hum',
-    line: 'Keeps or removes a range of frequencies.', when: 'To take out hum, noise or slow drift, or to look at one band only.',
+    line: 'Low pass, high pass, band pass or notch: keeps or removes a range of frequencies.', when: 'To take out hum, noise or slow drift, or to look at one band only.',
     method: 'Butterworth filter run forwards and backwards, so nothing moves in time. Each unbroken stretch is filtered on its own and starts settled, so there is no false swing at the edges.',
-    params: x => { const top = 500 / (x?.step ?? 1000), slowOne = !x?.fast; return [pick('type', 'Keep', 'low', [['low', 'What is slower than'], ['high', 'What is faster than'], ['band', 'What lies between'], ['stop', 'All but what lies between']]), ...(slowOne ? [num('hi', 'Shortest wave', nice(((x?.step ?? 60_000) * 12) / per(x?.step ?? 60_000).ms), { unit: per(x?.step ?? 60_000).name, min: 0 }), num('lo', 'Longest wave', nice(((x?.step ?? 60_000) * 120) / per(x?.step ?? 60_000).ms), { unit: per(x?.step ?? 60_000).name, min: 0 })] : [num('lo', 'Lower frequency', nice(top / 50), { unit: 'Hz', min: 0, max: top }), num('hi', 'Higher frequency', nice(top / 5), { unit: 'Hz', min: 0, max: top })]), pick('order', 'Steepness', '4', [['2', 'Gentle'], ['4', 'Normal'], ['8', 'Steep']])]; },
+    params: x => { const top = 500 / (x?.step ?? 1000), slowOne = !x?.fast; return [pick('type', 'Type', 'low', [['low', 'Low pass: keep slower'], ['high', 'High pass: keep faster'], ['band', 'Band pass: keep between'], ['stop', 'Notch: remove between']]), ...(slowOne ? [num('hi', 'Shortest wave', nice(((x?.step ?? 60_000) * 12) / per(x?.step ?? 60_000).ms), { unit: per(x?.step ?? 60_000).name, min: 0 }), num('lo', 'Longest wave', nice(((x?.step ?? 60_000) * 120) / per(x?.step ?? 60_000).ms), { unit: per(x?.step ?? 60_000).name, min: 0 })] : [num('lo', 'Lower frequency', nice(top / 50), { unit: 'Hz', min: 0, max: top }), num('hi', 'Higher frequency', nice(top / 5), { unit: 'Hz', min: 0, max: top })]), pick('order', 'Steepness', '4', [['2', 'Gentle'], ['4', 'Normal'], ['8', 'Steep']])]; },
     fit: x => (is(x, 'state') || counts(x) ? no('Needs a parameter that moves up and down') : x.fast ? best(12, 'takes out hum or keeps one band') : ok('“Smoothing” is simpler for slow readings.')),
     run: ({ x, num: n, say }) => {
       const type = say('type', 'low') as 'low' | 'high' | 'band' | 'stop', p = per(x.step), f = (id: string) => (x.fast ? n(id, 0) : 1000 / (n(id, 0) * p.ms)), limit = stretches(x).filter(([a, b]) => b - a >= 12); if (!limit.length) throw new TooLittle('There is no unbroken stretch of 12 readings here.');

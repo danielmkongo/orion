@@ -1,4 +1,5 @@
 import apiClient from './client';
+import type { Step } from '@/lib/analysis/steps';
 import type { Setting } from '@/lib/analysis/types';
 import type { Run } from '@/components/explore/runs';
 
@@ -11,6 +12,10 @@ export interface Analysis {
   /** `device:key` → kind. */
   kinds: Record<string, string>;
   formulas: Array<{ key: string; label: string; unit: string; expr: string }>;
+  /** Work done on the signal, in order. */
+  steps: Step[];
+  /** The part of the graph the tools work on; without it they take everything on screen. */
+  focus?: { from: number; to: number };
 }
 /** What Explore shows. It names devices and times only; the readings are always fetched for whoever opens it. */
 export interface ExploreState {

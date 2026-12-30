@@ -47,10 +47,10 @@ export interface Trace { name: string; x: ArrayLike<number>; y: ArrayLike<number
 export interface Mark { x: number; label: string; tone?: 'warn' | 'bad' | 'info' | 'good' }
 export type Chart =
   | { type: 'line'; title: string; x: Axis; y: Axis; traces: Trace[]; marks?: Mark[]; levels?: Array<{ y: number; label: string; tone?: Mark['tone'] }>; areas?: Array<{ from: number; to: number; tone?: Mark['tone'] }>; zero?: boolean }
-  | { type: 'bars'; title: string; x: Axis; y: Axis; labels?: string[]; edges?: number[]; sets: Array<{ name: string; y: number[] }>; levels?: Array<{ y: number; label: string; tone?: Mark['tone'] }> }
+  | { type: 'bars'; title: string; x: Axis; y: Axis; labels?: string[]; edges?: number[]; sets: Array<{ name: string; y: number[] }>; curve?: { name: string; x: number[]; y: number[] }; levels?: Array<{ y: number; label: string; tone?: Mark['tone'] }> }
   | { type: 'heat'; title: string; x: Axis; y: Axis; xs: number[]; ys: number[]; z: Float32Array; xNames?: string[]; yNames?: string[]; label: string; unit?: string; diverging?: boolean; write?: boolean }
   | { type: 'ridge'; title: string; x: Axis; xs: number[]; rows: Array<{ t: number; y: Float32Array }>; label: string; unit?: string }
-  | { type: 'cloud'; title: string; axes: [string, string, string]; points: Float32Array; times: Float64Array; odd?: number[] };
+  | { type: 'cloud'; title: string; axes: [string, string, string]; points: Float32Array; times: Float64Array; odd?: number[]; /** A colour for each group, with the group of every dot. */ groups?: { names: string[]; of: number[] }; /** All figures of each dot, shown when it is clicked. */ facts?: { names: string[]; v: Float32Array } };
 
 export interface Figure { label: string; value: number | string | null; unit?: string; hint?: string; tone?: 'good' | 'warn' | 'bad'; kind?: 'time' | 'duration' }
 export interface Table { title: string; head: string[]; kinds?: Array<'time' | 'duration' | 'number' | 'text'>; rows: Array<Array<number | string | null>> }
@@ -71,6 +71,8 @@ export interface Tool {
   /** How well it suits a parameter (or, for the others, the whole selection: `x` is then the first). */
   fit: (x: Info, ctx: Ctx) => Fit;
   params?: (x: Info | undefined, ctx: Ctx) => Param[];
+  /** How many settings show before “More settings”; three unless said otherwise. */
+  shown?: number;
   run: (job: Job & { x: Series; num: (id: string, fallback: number) => number; say: (id: string, fallback: string) => string }) => Result;
   /** Reads another stretch of time for the second place, e.g. the week before. */
   shift?: (params: Record<string, Setting>, from: number, to: number) => number;
