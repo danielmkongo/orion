@@ -36,6 +36,12 @@ describe('workbook', () => {
     expect((sheets[0].rows.find(r => r[1] === 'Temperature') as any)[4].f).toBe("AVERAGE('Pump'!B2:B87)");
     expect(sheets.find(s => s.name === 'Charts')!.charts![0].words?.text).toEqual(['No signal']);
     expect(sheets.find(s => s.name === 'Chart data')!.hidden).toBe(true);
+    // Months of readings with many single misses: listed in the rows, but far too narrow to break or shade a line.
+    const M = 900_000, long = Array.from({ length: 8000 }, (_, i) => i).filter(i => i % 9 || i % 2), long3 = { ...device('Pump'), t: long.map(i => from + i * M), cols: { temp: long.map(() => 20) } };
+    const wide = sheetsFor({ ...report, to: from + 8000 * M, devices: [{ ...long3, to: from + 8000 * M }] });
+    expect(wide.find(s => s.name === 'Charts')!.charts![0].shading).toBeUndefined();
+    expect(wide.find(s => s.name === 'Pump')!.rows.length).toBeGreaterThan(8000 - 1);
+    expect(wide.find(s => s.name === 'Chart data')!.rows.every(r => r.length === 2)).toBe(true); // one line, no breaks
     // Two parameters that take turns are both joined up, without a zone.
     const turns = { ...device('Pump'), fields: ['a', 'b'].map(key => ({ key, label: key, unit: '', kind: 'number' as const })), cols: { a: v.map((x, i) => (i % 2 ? null : x)), b: v.map((x, i) => (i % 2 ? x : null)) } };
     expect(make(turns).find(s => s.name === 'Charts')!.charts!.map(c => c.shading)).toEqual([undefined, undefined]);

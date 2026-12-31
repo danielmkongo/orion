@@ -66,16 +66,17 @@ export function sheetsFor(r: ReportData): Sheet[] {
         // Each parameter has its own pace, so its line breaks, and its silences are shaded, by its own readings.
         const heard: number[] = [], value: number[] = [];
         d.t.forEach((t, i) => { const x = d.cols[f.key][i]; if (typeof x === 'number') { heard.push(t); value.push(x); } });
-        const mute = silencesIn(heard, d.bucketMs, shown.from, shown.to, r.tz), title = `${name}, ${head(f)}`;
+        // Only silences wide enough to see at this scale. One missed reading in three months is thinner than a pixel: it is in the grey rows, not here.
+        const pixel = span / 860, all = silencesIn(heard, d.bucketMs, shown.from, shown.to, r.tz), mute = all.filter(q => q.to - q.from >= 4 * pixel), title = `${name}, ${head(f)}`;
         const ends = [0, ...mute.map(q => q.before).filter(i => i > 0 && i < heard.length), heard.length];
         // Straight from the readings when that draws the same line; else from a copy without empty cells, grouped when there are very many.
         let x = `'${name}'!$A$2:$A$${last}`, y = `'${name}'!$${c}$2:$${c}$${last}`;
-        if (heard.length !== n || n > CHART_ROWS) {
-          const step = n > CHART_ROWS ? Math.ceil(heard.length / 1500) : 1, copy: Cell[][] = [];
+        if (heard.length !== n || n > CHART_ROWS || mute.length < all.length) {
+          const group = n > CHART_ROWS ? pixel / 2 : 0, copy: Cell[][] = [];
           for (let e = 1; e < ends.length; e++) {
             if (e > 1) copy.push([]);
-            for (let i = ends[e - 1]; i < ends[e]; i += step) {
-              const to = Math.min(ends[e], i + step); let sum = 0; for (let j = i; j < to; j++) sum += value[j];
+            for (let i = ends[e - 1], to = i; i < ends[e]; i = to) {
+              let sum = 0; do sum += value[to++]; while (to < ends[e] && heard[to] - heard[i] < group);
               copy.push([at(to === ends[e] ? heard[to - 1] : heard[i]), sum / (to - i)]);
             }
           }
@@ -85,7 +86,7 @@ export function sheetsFor(r: ReportData): Sheet[] {
         const alone = ends.slice(1).flatMap((e, i) => (e - ends[i] === 1 ? [[at(heard[e - 1]), value[e - 1]] as Cell[]] : []));
         const zones = mute.map(q => ({ from: Math.max(q.from, shown.from), to: Math.min(q.to, shown.to), text: q.text })).filter(q => q.to > q.from);
         // Excel has no shaded areas behind a line graph, so a zone is a thick line that goes up and down close together.
-        const shade: Cell[][] = [], pixel = span / 860;
+        const shade: Cell[][] = [];
         for (const q of zones) {
           if (shade.length) shade.push([]);
           const wide = q.to - q.from - 4 * pixel, turns = Math.max(0, Math.ceil(wide / (2 * pixel)));
@@ -94,7 +95,7 @@ export function sheetsFor(r: ReportData): Sheet[] {
         const words = zones.flatMap(q => { const px = (q.to - q.from) / pixel, full = q.text.split(',')[0]; return px >= full.length * 6 + 14 ? [{ q, text: full }] : px >= 66 ? [{ q, text: full.startsWith('No readings') ? 'No readings' : 'No signal' }] : []; });
         const put = (what: string, rows: Cell[][]) => { if (!rows.length) return undefined; const [px, py] = keep([`${title}: ${what}, time`, `${title}: ${what}`], rows); return { x: px, y: py }; };
         const dots = put('single readings', alone), shading = put('no signal', shade), names = put('words', words.map(w => [at((w.q.from + w.q.to) / 2), 0.5]));
-        charts.push({ title: `${r.devices.length > 1 ? `${d.device.name}: ` : ''}${head(f)}`, color: f.color ?? COLORS[k % 8], x, y, dots, shading, words: names && { ...names, text: words.map(w => w.text) }, from: serial(shown.from, r.tz), to: serial(shown.to, r.tz), dateFormat, at: { row: charts.length * 15 } });
+        charts.push({ title: `${r.devices.length > 1 ? `${d.device.name}: ` : ''}${head(f)}`, color: f.color ?? COLORS[k % 8], x, y, scale: scaleOf(lows, highs), dots, shading, words: names && { ...names, text: words.map(w => w.text) }, from: serial(shown.from, r.tz), to: serial(shown.to, r.tz), dateFormat, at: { row: charts.length * 15 } });
       }
     });
 
@@ -126,6 +127,13 @@ export function sheetsFor(r: ReportData): Sheet[] {
     // Only there for the charts to draw from. Hidden, because it is not something to read.
     ...(helper[0].length ? [{ name: 'Chart data', hidden: true, widths: helper[0].map(() => 21), frozen: { rows: 1 }, rows: helper.map(row => Array.from(row)) }] : []),
   ];
+}
+/** A vertical scale that fits the readings, as in the report. Excel would start most of them at 0 and flatten the line. */
+function scaleOf(lows: number[], highs: number[]): Chart['scale'] {
+  let lo = lows.reduce((a, b) => Math.min(a, b)), hi = highs.reduce((a, b) => Math.max(a, b));
+  if (hi - lo < 1e-9) { const m = Math.abs(hi) * 0.05 || 1; lo -= m; hi += m; }
+  const raw = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw * 0.999)!, tidy = (x: number) => +x.toPrecision(12);
+  return { min: tidy(Math.floor(lo / step) * step), max: tidy(Math.ceil(hi / step) * step), step: tidy(step) };
 }
 const d0grouped = (devices: DeviceExport[]) => devices.some(d => d.bucketMs > 0);
 const stamp = (t: number, tz: string) => new Date(t + tzOffset(tz, t)).toISOString().slice(0, 16).replace('T', ' ');
