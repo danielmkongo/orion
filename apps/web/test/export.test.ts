@@ -25,6 +25,21 @@ describe('workbook', () => {
     expect(row[6].v).toBe(99);
     expect(sheets[1].charts).toHaveLength(2);
   });
+  it('shows where there was no signal', () => {
+    const some = (keep: (i: number) => boolean) => ({ ...device('Pump'), t: t.filter((_, i) => keep(i)), cols: { temp: v.filter((_, i) => keep(i)) } });
+    const make = (d: any) => sheetsFor({ ...report, devices: [d] });
+    expect(make(device('Pump')).some(s => s.name === 'Chart data')).toBe(false); // nothing missing, nothing added
+    const sheets = make(some(i => i < 40 || i > 50)), rows = sheets.find(s => s.name === 'Pump')!.rows, grey = rows.filter(r => /^No signal for 12 h/.test(String((r[2] as any)?.v)));
+    expect(grey).toHaveLength(1);
+    expect((grey[0][1] as any).v).toBeNull(); // empty, never zero
+    expect(rows.indexOf(grey[0])).toBe(41);
+    expect((sheets[0].rows.find(r => r[1] === 'Temperature') as any)[4].f).toBe("AVERAGE('Pump'!B2:B87)");
+    expect(sheets.find(s => s.name === 'Charts')!.charts![0].words?.text).toEqual(['No signal']);
+    expect(sheets.find(s => s.name === 'Chart data')!.hidden).toBe(true);
+    // Two parameters that take turns are both joined up, without a zone.
+    const turns = { ...device('Pump'), fields: ['a', 'b'].map(key => ({ key, label: key, unit: '', kind: 'number' as const })), cols: { a: v.map((x, i) => (i % 2 ? null : x)), b: v.map((x, i) => (i % 2 ? x : null)) } };
+    expect(make(turns).find(s => s.name === 'Charts')!.charts!.map(c => c.shading)).toEqual([undefined, undefined]);
+  });
   it('writes a zip', async () => {
     const b = new Uint8Array(await (await workbook(sheetsFor(report))).arrayBuffer());
     expect([...b.slice(0, 4)]).toEqual([0x50, 0x4b, 3, 4]);
