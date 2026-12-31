@@ -1,14 +1,16 @@
 import { breaksAt, formatDuration, paceOf, quietAfter, tzOffset } from '@/components/charts/time';
 import { dataWindow, type DeviceExport, type ReportData } from './build';
+import { hourPicks, hoursOf, offsets } from './hours';
 import { STYLE as S, column, sheetName, workbook, type Cell, type Chart, type Sheet } from './xlsx';
 
 const COLORS = ['#F47230', '#257DE0', '#00B894', '#F2A600', '#EE7FAC', '#008A17', '#6A4CE2', '#EC4647'];
-const DAY = 86_400_000, HOUR = 3_600_000;
+const DAY = 86_400_000;
 /** Above this Excel's charts turn sluggish, so they draw from a grouped copy. */
 const CHART_ROWS = 4000;
 
 /** Real time → the number Excel shows as that local clock time. */
-const serial = (t: number, tz: string) => (t + tzOffset(tz, t)) / DAY + 25569;
+const zones = new Map<string, (t: number) => number>();
+const serial = (t: number, tz: string) => { let off = zones.get(tz); if (!off) zones.set(tz, (off = offsets(tz))); return (t + off(t)) / DAY + 25569; };
 
 interface Quiet { from: number; to: number; before: number; text: string }
 /** Where nothing arrived, by the same rule as the graphs. `before` is the reading that ends the silence. */
@@ -99,13 +101,14 @@ export function sheetsFor(r: ReportData): Sheet[] {
       }
     });
 
-    if (span > 1.5 * DAY && span < 100 * DAY) for (const f of numbers.slice(0, 3)) {
+    const hour = hoursOf(d.t, r.tz);
+    if (r.show.rhythm !== false && span > 1.5 * DAY && span < 100 * DAY) for (const { field: f, why } of hourPicks(d, r)) {
       const cells = new Map<number, { s: number; n: number }>();
-      d.t.forEach((t, i) => { const v = d.cols[f.key][i]; if (typeof v !== 'number') return; const k = Math.floor((t + tzOffset(r.tz, t)) / HOUR), c = cells.get(k) ?? { s: 0, n: 0 }; c.s += v; c.n++; cells.set(k, c); });
+      hour.forEach((k, i) => { const v = d.cols[f.key][i]; if (typeof v !== 'number') return; const c = cells.get(k) ?? { s: 0, n: 0 }; c.s += v; c.n++; cells.set(k, c); });
       const days = [...new Set([...cells.keys()].map(k => Math.floor(k / 24)))].sort((a, b) => a - b);
       if (!days.length) continue;
       if (rhythm.length) rhythm.push([]);
-      rhythm.push([{ v: `${d.device.name}: ${head(f)}, hourly average`, s: S.strong }], [{ v: 'Day', s: S.head }, ...Array.from({ length: 24 }, (_, h): Cell => ({ v: `${String(h).padStart(2, '0')}:00`, s: S.head }))]);
+      rhythm.push([{ v: `${d.device.name}: ${head(f)}, hourly average`, s: S.strong }], [{ v: `${why} Pale is its lowest hour, dark orange its highest.${r.hours?.length ? '' : ' To choose yourself: Reports, Include, Hour by hour.'}`, s: S.dim }], [{ v: 'Day', s: S.head }, ...Array.from({ length: 24 }, (_, h): Cell => ({ v: `${String(h).padStart(2, '0')}:00`, s: S.head }))]);
       const first = rhythm.length + 1;
       for (const day of days) rhythm.push([{ v: day + 25569, s: S.day }, ...Array.from({ length: 24 }, (_, h): Cell => { const c = cells.get(day * 24 + h); return c ? { v: c.s / c.n, s: S.number } : null; })]);
       scales.push(`B${first}:Y${rhythm.length}`);

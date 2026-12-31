@@ -1176,6 +1176,8 @@
   .rep-held { margin: 0; line-height: 1.45; }
   .rep-jump { justify-self: start; margin: 0 0 6px 21px; font-size: 12.5px; text-align: left; }
   .rep-check { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
+  .rep-hours { display: grid; gap: 7px; margin: 0 0 8px 21px; max-height: 240px; overflow-y: auto; }
+  .rep-hours small { font-size: 12px; color: hsl(var(--muted-fg)); }
   .rep-chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .rep-chips button { padding: 4px 10px; border: 1px solid hsl(var(--border)); background: none; color: hsl(var(--muted-fg)); font-size: 12.5px; cursor: pointer; }
   .rep-chips button[aria-pressed='true'] { border-color: hsl(var(--fg)); color: hsl(var(--fg)); }

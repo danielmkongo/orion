@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { answers } from '../src/components/charts/answers';
+import { tzOffset } from '../src/components/charts/time';
 import { sheetsFor } from '../src/export/workbook';
+import { hourPicks, hoursOf } from '../src/export/hours';
 import { column, sheetName, workbook } from '../src/export/xlsx';
 
 const H = 3_600_000, from = Date.UTC(2026, 11, 1, 21);
@@ -45,6 +47,22 @@ describe('workbook', () => {
     // Two parameters that take turns are both joined up, without a zone.
     const turns = { ...device('Pump'), fields: ['a', 'b'].map(key => ({ key, label: key, unit: '', kind: 'number' as const })), cols: { a: v.map((x, i) => (i % 2 ? null : x)), b: v.map((x, i) => (i % 2 ? x : null)) } };
     expect(make(turns).find(s => s.name === 'Charts')!.charts!.map(c => c.shading)).toEqual([undefined, undefined]);
+  });
+  it('shows hour by hour what matters, not what comes first', () => {
+    for (const tz of ['Africa/Nairobi', 'Asia/Kathmandu', 'Europe/London']) { // London changes its clock inside this stretch
+      const at = Array.from({ length: 600 }, (_, i) => Date.UTC(2026, 9, 22) + i * 1_000_000); expect(hoursOf(at, tz)).toEqual(at.map(x => Math.floor((x + tzOffset(tz, x)) / H)));
+    }
+    const day = (i: number) => Math.sin((i / 24) * 2 * Math.PI), noise = (i: number) => ((i * 7919) % 101) / 101;
+    const make: Record<string, (i: number) => number> = { battery: day, still: () => 5, random: noise, small: i => 20 + day(i) + noise(i) * 0.2, big: i => 40 + 15 * day(i) + noise(i) * 3, copy: i => 41 + 14.9 * day(i) + noise(i) * 3, damp: i => 60 + 9 * Math.cos((i / 24) * 2 * Math.PI) + noise(i) };
+    const d: any = { ...device('Pump'), fields: Object.keys(make).map(key => ({ key, label: key, unit: key === 'damp' ? '%' : 'C', kind: 'number' })), cols: Object.fromEntries(Object.entries(make).map(([k, f]) => [k, t.map((_, i) => f(i))])), alerts: [] };
+    const got = (more: object = {}) => hourPicks(d, { ...report, ...more }).map(p => p.field.key);
+    expect(got().slice(0, 2).sort()).toEqual(['big', 'damp']); // the widest daily swing, then something different, not its copy
+    expect(got()).not.toContain('still'); expect(got()).not.toContain('battery');
+    expect(got({ hours: ['random', 'still'] })).toEqual(['still', 'random']); // a person's choice wins, whatever it is
+    expect(got({ hours: ['gone'] })).toEqual(got()); // chosen for another device
+    expect(got({ story: { highlights: [{ deviceId: 'Pump', field: 'random', tone: 'warn' }] } })).toContain('random');
+    const sheet = sheetsFor({ ...report, devices: [d], hours: ['copy'] }).find(s => s.name === 'Hour by hour')!;
+    expect((sheet.rows[0][0] as any).v).toContain('copy'); expect((sheet.rows[1][0] as any).v).toContain('Chosen by you'); expect(sheet.scales).toHaveLength(1);
   });
   it('writes a zip', async () => {
     const b = new Uint8Array(await (await workbook(sheetsFor(report))).arrayBuffer());

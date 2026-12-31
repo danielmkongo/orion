@@ -34,7 +34,7 @@ const KINDS: Array<{ name: string; about: string; show: Sections; range: string 
   { name: 'Journeys', about: 'Where vehicles went', show: { ...NONE, track: true, compare: true }, range: '24h' },
 ];
 
-interface Setup { title: string; note: string; devices: string[]; fields: string[]; range: TimeRange; show: Sections; graphs: Graphs; pairMode: PairMode; pairs: Pair[] }
+interface Setup { title: string; note: string; devices: string[]; fields: string[]; range: TimeRange; show: Sections; graphs: Graphs; pairMode: PairMode; pairs: Pair[]; hours: string[] }
 /** Stands for "no measurement", because an empty list means all of them. */
 const NO_FIELD = '-';
 interface Saved extends Setup { id: string }
@@ -43,7 +43,7 @@ function readSaved(): Saved[] {
   try {
     const list = JSON.parse(localStorage.getItem(STORE) ?? '[]');
     return (Array.isArray(list) ? list : []).filter(r => r?.id && Array.isArray(r.devices)).map(r => ({
-      note: '', fields: [], graphs: 'stacked' as const, ...r, pairMode: r.pairMode === 'mine' ? 'mine' : 'auto', pairs: cleanPairs(r.pairs), // setups from before pairs could be chosen use Automatic
+      note: '', fields: [], hours: [], graphs: 'stacked' as const, ...r, pairMode: r.pairMode === 'mine' ? 'mine' : 'auto', pairs: cleanPairs(r.pairs), // setups from before pairs could be chosen use Automatic
       show: { ...ALL, ...r.show },
       range: typeof r.range === 'string' ? preset(r.range) : r.range ?? preset('7d'), // saved before reports had sections
     }));
@@ -66,7 +66,7 @@ export function ReportsPage() {
   const { displayTz: tz } = useFmtTs();
   const dark = useUIStore(s => s.theme) === 'dark', still = !useUIStore(s => s.animationsEnabled);
   const [query] = useSearchParams();
-  const [setup, setSetup] = useState<Setup>(() => ({ title: '', note: '', devices: [], fields: [], range: preset('7d'), show: ALL, graphs: 'stacked', pairMode: 'auto', pairs: [], ...fromLink(query) }));
+  const [setup, setSetup] = useState<Setup>(() => ({ title: '', note: '', devices: [], fields: [], range: preset('7d'), show: ALL, graphs: 'stacked', pairMode: 'auto', pairs: [], hours: [], ...fromLink(query) }));
   const [saved, setSaved] = useState(readSaved);
   const [find, setFind] = useState('');
   const [busy, setBusy] = useState('');
@@ -112,11 +112,11 @@ export function ReportsPage() {
     const keep = setup.fields.filter(k => parameters.some(([key]) => key === k));
     const story = loaded.data.story;
     return {
-      title: shownTitle, note: note.trim(), org: org?.name ?? '', tz, from: loaded.data.devices[0].from, to: loaded.data.devices[0].to, show: setup.show, graphs: setup.graphs,
+      title: shownTitle, note: note.trim(), org: org?.name ?? '', tz, from: loaded.data.devices[0].from, to: loaded.data.devices[0].to, show: setup.show, graphs: setup.graphs, hours: setup.hours,
       devices: loaded.data.devices.map(d => pickFields(d, keep)),
       story: story && keep.length ? { ...story, highlights: story.highlights.filter(h => !h.field || keep.includes(h.field)) } : story,
     };
-  }, [loaded.data, shownTitle, note, org?.name, tz, setup.show, setup.graphs, setup.fields, parameters]);
+  }, [loaded.data, shownTitle, note, org?.name, tz, setup.show, setup.graphs, setup.fields, setup.hours, parameters]);
   const report = useMemo<ReportData | null>(() => base && { ...base, pairMode: setup.pairMode, pairs: setup.pairs }, [base, setup.pairMode, setup.pairs]);
   const pairsNow = useRef(setup); pairsNow.current = setup;
   const html = useMemo(() => (base ? reportHtml({ ...base, pairMode: pairsNow.current.pairMode, pairs: pairsNow.current.pairs }, { preview: true, dark, still }) : ''), [base, dark, still]);
@@ -151,6 +151,9 @@ export function ReportsPage() {
     };
     addEventListener('message', hear); return () => removeEventListener('message', hear);
   }, [base]);
+  // What the hour by hour pictures can show. A choice that is not in the report is kept, but does not count here.
+  const hourly = useMemo(() => [...new Map((base?.devices ?? []).flatMap(d => d.fields.filter(f => f.kind === 'number').map((f): [string, string] => [f.key, f.label])))], [base]);
+  const hoursOn = setup.hours.filter(k => hourly.some(([key]) => key === k));
   const updating = loaded.isFetching || !!busy;
   const drawing = !!html && drawnHtml !== html;
   const steps = loaded.isFetching && progress ? [
@@ -269,6 +272,13 @@ export function ReportsPage() {
             <fieldset><legend>Include</legend><div className="rep-parts">
               {SECTIONS.map(([key, name, about]) => <Fragment key={key}><label><input type="checkbox" checked={setup.show[key]} onChange={() => change({ show: { ...setup.show, [key]: !setup.show[key] } })} /><span>{name}<small>{about}</small></span></label>
                 {key === 'together' && setup.show.together && base && <button type="button" className="over-link rep-jump" onClick={() => { frame.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); ask({ orion: 'show', part: 'links' }); }}>Choose the pairs in the report</button>}
+                {key === 'rhythm' && setup.show.rhythm && hourly.length > 1 && <div className="rep-hours" role="group" aria-label="Measurements to show hour by hour">
+                  <small>{hoursOn.length ? 'Chosen by you' : 'Automatic: Orion picks what follows the time of day or stands out. Or choose:'}</small>
+                  <div className="rep-chips">
+                    <button type="button" aria-pressed={!hoursOn.length} onClick={() => change({ hours: [] })}>Automatic</button>
+                    {hourly.map(([k, label]) => <button key={k} type="button" aria-pressed={hoursOn.includes(k)} onClick={() => change({ hours: hoursOn.includes(k) ? hoursOn.filter(x => x !== k) : [...hoursOn, k] })}>{label}</button>)}
+                  </div>
+                </div>}
               </Fragment>)}
             </div></fieldset>
 

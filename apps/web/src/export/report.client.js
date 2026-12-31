@@ -381,12 +381,17 @@
       (d.fields.length ? stage : sec).append(h('div', { class: 'lane track' }, h('div', {}, h('div', { class: 'name', text: 'Where it went' }), h('p', { class: 'before dim', text: `About ${tr.km < 10 ? tr.km.toFixed(1) : Math.round(tr.km).toLocaleString('en-GB')} km` })), tr.el));
     }
     if (show.rhythm && d.fields.length && R.to - R.from > 1.5 * DAY) {
+      // Everything somebody chose gets its own picture; what Orion chose starts the list, and the rest are one click away.
+      const wanted = (d.hours ?? []).map(p => ({ at: d.fields.findIndex(x => x.key === p.key), why: p.why })).filter(p => p.at >= 0), starts = R.hours?.length && wanted.length ? wanted : [wanted[0] ?? { at: 0, why: '' }];
+      for (const start of starts) {
       const box = h('div', { class: 'rhythm' }), hold = h('div'), pick = h('select', { 'aria-label': 'Parameter', onchange: () => { hold.replaceChildren(rhythm(d, d.fields[pick.value])); label(); } }, d.fields.map((x, i) => h('option', { value: i, text: x.label })));
-      const label = () => { box.querySelector('.paper-only').textContent = `: ${d.fields[pick.value].label}`; };
-      hold.append(rhythm(d, d.fields[0]));
+      const why = h('p', { class: 'dim' });
+      const label = () => { box.querySelector('.paper-only').textContent = `: ${d.fields[pick.value].label}`; why.textContent = +pick.value === start.at ? start.why : 'Chosen by you.'; };
+      pick.value = start.at; hold.append(rhythm(d, d.fields[start.at]));
       pick.style.cssText = 'background:var(--paper);border:1px solid var(--line);padding:3px 6px;font-size:13px;margin-left:8px';
-      box.append(h('h3', {}, 'Hour by hour', h('span', { class: 'paper-only' }), pick), h('p', { class: 'dim', text: `${Math.floor((R.to + offset(R.from)) / DAY) - Math.floor((R.from + offset(R.from)) / DAY) >= WEEKS ? 'Each row is a week. ' : ''}Stronger colour means a higher average. Empty hours had no readings.` }), hold);
+      box.append(h('h3', {}, 'Hour by hour', h('span', { class: 'paper-only' }), pick), h('p', { class: 'dim', text: `${Math.floor((R.to + offset(R.from)) / DAY) - Math.floor((R.from + offset(R.from)) / DAY) >= WEEKS ? 'Each row is a week. ' : ''}Stronger colour means a higher average. Empty hours had no readings.` }), why, hold);
       label(); pair.append(box);
+      }
     }
     if (pair.children.length) sec.append(pair);
     if (d.links || R.editable && show.together && d.fields.length > 1) sec.append(links(d));

@@ -3,6 +3,7 @@ import runtimeUrl from './report.client.js?url&no-inline';
 import css from './report.css?raw';
 import apiClient from '@/api/client';
 import { telemetryApi } from '@/api/telemetry';
+import { hourPicks } from './hours';
 import { linkSection, type Pair, type PairMode } from './links';
 import { dashes, distinctColors, seriesColor } from '@/components/charts/colors';
 
@@ -23,7 +24,7 @@ export interface Story { headline: string; summary: string; advice: string; high
 export interface Sections { compare: boolean; side: boolean; together: boolean; reliability: boolean; rhythm: boolean; track: boolean; readings: boolean }
 /** One graph per measurement, all on one graph, or all on one graph as a share of each one's own range. */
 export type Graphs = 'stacked' | 'overlaid' | 'normalized';
-export interface ReportData { title: string; note: string; org: string; tz: string; from: number; to: number; devices: DeviceExport[]; story: Story | null; show: Sections; graphs?: Graphs; pairMode?: PairMode; pairs?: Pair[] }
+export interface ReportData { title: string; note: string; org: string; tz: string; from: number; to: number; devices: DeviceExport[]; story: Story | null; show: Sections; graphs?: Graphs; pairMode?: PairMode; pairs?: Pair[]; /** Measurements to show hour by hour. None: Orion chooses. */ hours?: string[] }
 
 /** Readings carried by one report. More than this and long periods are grouped, keeping every low and high. */
 const ROWS = 60_000;
@@ -121,7 +122,7 @@ export function reportHtml(r: ReportData, opts: { preview: boolean; dark?: boole
     devices: r.devices.map(d => {
       let last = 0;
       const cols = (c?: Record<string, Cell[]>) => c && Object.fromEntries(d.fields.filter(f => c[f.key]).map(f => [f.key, c[f.key].map(short)]));
-      return { ...d, fields: inked(d.fields), links: r.show.together ? linkSection(d, r.pairMode, r.pairs) : null, t0: 0, t: d.t.map(t => { const step = Math.round(t) - last; last += step; return step; }), cols: cols(d.cols), lo: cols(d.lo), hi: cols(d.hi) };
+      return { ...d, fields: inked(d.fields), hours: r.show.rhythm ? hourPicks(d, r).map(p => ({ key: p.field.key, why: p.why })) : [], links: r.show.together ? linkSection(d, r.pairMode, r.pairs) : null, t0: 0, t: d.t.map(t => { const step = Math.round(t) - last; last += step; return step; }), cols: cols(d.cols), lo: cols(d.lo), hi: cols(d.hi) };
     }),
   }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   const base = typeof location === 'undefined' ? '' : location.origin;
