@@ -67,6 +67,18 @@ describe('workbook', () => {
     const sheet = sheetsFor({ ...report, devices: [d], hours: ['copy'] }).find(s => s.name === 'Hour by hour')!;
     expect((sheet.rows[0][0] as any).v).toContain('copy'); expect((sheet.rows[1][0] as any).v).toContain('Chosen by you'); expect(sheet.scales).toHaveLength(1);
   });
+  it('always shows hour by hour when it is ticked, or says why not', () => {
+    const cut = (every: number, n: number) => { const at = Array.from({ length: n }, (_, i) => from + i * every); return { ...device('Pump'), t: at, cols: { temp: at.map((_, i) => 20 + (i % 7)) }, alerts: [] }; };
+    const sheet = (d: any, more: object = {}) => sheetsFor({ ...report, devices: [d], ...more }).find(s => s.name === 'Hour by hour');
+    for (const [every, n] of [[H / 4, 12], [H / 4, 96], [H / 60, 600], [6 * H, 800]]) { // 3 hours, a day, 10 hours of fast readings, 200 days
+      const d = cut(every, n), s = sheet(d, { to: from + every * n })!;
+      expect(s.scales).toHaveLength(1); expect((s.rows[0][0] as any).v).toContain('Temperature');
+    }
+    expect((sheet(cut(H / 4, 96))!.rows[1][0] as any).v).not.toContain('follows the time of day'); // one day cannot show that
+    expect((sheet(cut(1000, 60))!.rows[1][0] as any).v).toContain('within one hour');
+    expect((sheet({ ...cut(H / 4, 96), cols: { temp: Array(96).fill(5) } })!.rows[1][0] as any).v).toContain('no measurement moved');
+    expect(sheet(cut(H / 4, 96), { show: { rhythm: false } })).toBeUndefined();
+  });
   it('writes a zip', async () => {
     const b = new Uint8Array(await (await workbook(sheetsFor(report))).arrayBuffer());
     expect([...b.slice(0, 4)]).toEqual([0x50, 0x4b, 3, 4]);

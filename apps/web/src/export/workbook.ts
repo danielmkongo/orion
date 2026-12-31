@@ -1,6 +1,6 @@
 import { breaksAt, formatDuration, paceOf, quietAfter, tzOffset } from '@/components/charts/time';
 import { dataWindow, type DeviceExport, type ReportData } from './build';
-import { hourPicks, hoursOf, offsets } from './hours';
+import { TOO_SHORT, hourPicks, hoursOf, offsets } from './hours';
 import { STYLE as S, column, sheetName, workbook, type Cell, type Chart, type Sheet } from './xlsx';
 
 const COLORS = ['#F47230', '#257DE0', '#00B894', '#F2A600', '#EE7FAC', '#008A17', '#6A4CE2', '#EC4647'];
@@ -102,7 +102,9 @@ export function sheetsFor(r: ReportData): Sheet[] {
     });
 
     const hour = hoursOf(d.t, r.tz);
-    if (r.show.rhythm !== false && span > 1.5 * DAY && span < 100 * DAY) for (const { field: f, why } of hourPicks(d, r)) {
+    // Ticked means it is there: when it cannot be drawn, the sheet says why.
+    if (r.show.rhythm !== false && d.t.length && new Set(hour).size < 2) rhythm.push(...(rhythm.length ? [[]] : []), [{ v: d.device.name, s: S.strong }], [{ v: TOO_SHORT, s: S.dim }]);
+    else if (r.show.rhythm !== false) for (const { field: f, why } of hourPicks(d, r)) {
       const cells = new Map<number, { s: number; n: number }>();
       hour.forEach((k, i) => { const v = d.cols[f.key][i]; if (typeof v !== 'number') return; const c = cells.get(k) ?? { s: 0, n: 0 }; c.s += v; c.n++; cells.set(k, c); });
       const days = [...new Set([...cells.keys()].map(k => Math.floor(k / 24)))].sort((a, b) => a - b);

@@ -3,7 +3,7 @@ import runtimeUrl from './report.client.js?url&no-inline';
 import css from './report.css?raw';
 import apiClient from '@/api/client';
 import { telemetryApi } from '@/api/telemetry';
-import { hourPicks } from './hours';
+import { TOO_SHORT, hourPicks } from './hours';
 import { linkSection, type Pair, type PairMode } from './links';
 import { dashes, distinctColors, seriesColor } from '@/components/charts/colors';
 
@@ -116,7 +116,7 @@ export function reportHtml(r: ReportData, opts: { preview: boolean; dark?: boole
   const total = r.devices.reduce((n, d) => n + d.total, 0);
   const window = dataWindow(r.devices, r.from, r.to);
   const data = JSON.stringify({
-    ...r, ...window, editable: opts.preview, asked: { from: r.from, to: r.to }, created: Date.now(), dark: opts.dark, still: opts.still,
+    ...r, ...window, editable: opts.preview, tooShort: TOO_SHORT, asked: { from: r.from, to: r.to }, created: Date.now(), dark: opts.dark, still: opts.still,
     headline: total ? `${total.toLocaleString('en-GB')} readings from ${r.devices.length === 1 ? r.devices[0].device.name : `${r.devices.length} devices`}` : 'No readings arrived in this period',
     summary: total ? '' : 'Choose a different period, or check that the devices are switched on and connected.',
     devices: r.devices.map(d => {

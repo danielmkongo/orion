@@ -40,7 +40,7 @@ describe('work on the signal', () => {
   });
   it('steps build on earlier ones only, on every device that has the parameter', () => {
     const steps: Step[] = [{ id: 'a', type: 'low', on: 'v', params: { f: 50, per: 's' } }, { id: 'b', type: 'diff', on: '~a', params: { per: 's' } }, { id: 'c', type: 'diff', on: '~c', params: {} }], f = { key: 'v', label: 'Shake', unit: 'g' } as any;
-    const s = sourcesOf(['d1', 'd2'], { d1: [f], d2: [] }, { d1: { v: 1000 }, d2: {} }, [], id => id, steps); expect([...s.keys()]).toEqual(['d1|v', 'd1|~a', 'd1|~b']); expect(s.get('d1|~b')).toMatchObject({ unit: 'g/s', rate: 1000, of: 'd1|~a', label: 'd1, Shake, low pass 50 Hz, d/dt' });
+    const s = sourcesOf(['d1', 'd2'], { d1: [f], d2: [] }, { d1: { v: 1000 }, d2: {} }, [], id => id, steps); expect([...s.keys()]).toEqual(['d1|v', 'd1|~a', 'd1|~b']); expect(s.get('d1|~b')).toMatchObject({ unit: 'g/s', rate: 1000, of: 'd1|~a', label: 'd/dt, Low pass 50 Hz, d1, Shake' });
     const x = fast('g', s2 => s2), once = applyStep(steps[0], x, x); expect(applyStep(steps[0], x, x).v).toBe(once.v); // the same work is done once
   });
   it('is carried by links and views, without anything that does not belong there', () => {

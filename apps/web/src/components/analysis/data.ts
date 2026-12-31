@@ -79,7 +79,7 @@ export function sourcesOf(devices: string[], owned: Record<string, FieldInfo[]>,
     for (const f of own) out.set(`${d}|${f.key}`, { id: `${d}|${f.key}`, device: d, key: f.key, label: `${tail}${f.label}`, unit: f.unit, rate: waves[d]?.[f.key] });
     for (const f of formulas) try { const tree = parse(f.expr, own), used = refs(tree).map(k => waves[d]?.[k]), id = `${d}|${FORMULA}${f.key}`; out.set(id, { id, device: d, key: `${FORMULA}${f.key}`, label: `${tail}${f.label}`, unit: f.unit, rate: used.every(Boolean) ? Math.min(...(used as number[])) : undefined, tree }); } catch { /* this device lacks a parameter in it */ }
     // A step can only build on what stands above it, so steps can never go round in a circle.
-    for (const p of steps) { const x = out.get(`${d}|${p.on}`); if (x) { const id = `${d}|${STEP}${p.id}`; out.set(id, { id, device: d, key: `${STEP}${p.id}`, label: `${x.label}, ${stepOf(p.type)!.tag(p.params, !!x.rate)}`, unit: unitAfter(p, x.unit), rate: x.rate, step: p, of: x.id }); } }
+    for (const p of steps) { const x = out.get(`${d}|${p.on}`); if (x) { const id = `${d}|${STEP}${p.id}`; out.set(id, { id, device: d, key: `${STEP}${p.id}`, label: `${stepOf(p.type)!.tag(p.params, !!x.rate).replace(/^[a-z](?=[a-z])/, c => c.toUpperCase())}, ${x.label}`, unit: unitAfter(p, x.unit), rate: x.rate, step: p, of: x.id }); } }
   }
   return out;
 }

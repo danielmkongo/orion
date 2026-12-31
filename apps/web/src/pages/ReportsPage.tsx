@@ -272,6 +272,7 @@ export function ReportsPage() {
             <fieldset><legend>Include</legend><div className="rep-parts">
               {SECTIONS.map(([key, name, about]) => <Fragment key={key}><label><input type="checkbox" checked={setup.show[key]} onChange={() => change({ show: { ...setup.show, [key]: !setup.show[key] } })} /><span>{name}<small>{about}</small></span></label>
                 {key === 'together' && setup.show.together && base && <button type="button" className="over-link rep-jump" onClick={() => { frame.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); ask({ orion: 'show', part: 'links' }); }}>Choose the pairs in the report</button>}
+                {key === 'rhythm' && setup.show.rhythm && hourly.length > 0 && <button type="button" className="over-link rep-jump" onClick={() => { frame.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); ask({ orion: 'show', part: 'hours' }); }}>See it in the report</button>}
                 {key === 'rhythm' && setup.show.rhythm && hourly.length > 1 && <div className="rep-hours" role="group" aria-label="Measurements to show hour by hour">
                   <small>{hoursOn.length ? 'Chosen by you' : 'Automatic: the main measurements starred on the device, then what follows the time of day or stands out. Or choose:'}</small>
                   <div className="rep-chips">

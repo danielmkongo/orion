@@ -380,7 +380,9 @@
       movers.push(tr);
       (d.fields.length ? stage : sec).append(h('div', { class: 'lane track' }, h('div', {}, h('div', { class: 'name', text: 'Where it went' }), h('p', { class: 'before dim', text: `About ${tr.km < 10 ? tr.km.toFixed(1) : Math.round(tr.km).toLocaleString('en-GB')} km` })), tr.el));
     }
-    if (show.rhythm && d.fields.length && R.to - R.from > 1.5 * DAY) {
+    const hourAt = t => Math.floor((t + offset(R.from)) / HOUR);
+    if (show.rhythm && d.fields.length && hourAt(d.t[0]) === hourAt(d.t[d.t.length - 1])) pair.append(h('div', { class: 'rhythm' }, h('h3', { text: 'Hour by hour' }), h('p', { class: 'dim', text: R.tooShort })));
+    else if (show.rhythm && d.fields.length) {
       // Everything somebody chose gets its own picture; what Orion chose starts the list, and the rest are one click away.
       const wanted = (d.hours ?? []).map(p => ({ at: d.fields.findIndex(x => x.key === p.key), why: p.why })).filter(p => p.at >= 0), starts = R.hours?.length && wanted.length ? wanted : [wanted[0] ?? { at: 0, why: '' }];
       for (const start of starts) {
@@ -611,7 +613,7 @@
     if (e.source !== parent || parent === window) return;
     // The page is drawn and its typefaces are in before the print window opens, so no sheet comes out empty.
     if (e.data?.orion === 'print') Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 3000))]).then(() => requestAnimationFrame(() => setTimeout(() => { print(); parent.postMessage({ orion: 'printed' }, '*'); })));
-    if (e.data?.orion === 'show') document.querySelector('.links')?.scrollIntoView({ behavior: still ? 'auto' : 'smooth' });
+    if (e.data?.orion === 'show') document.querySelector(e.data.part === 'hours' ? '.rhythm' : '.links')?.scrollIntoView({ behavior: still ? 'auto' : 'smooth' });
     if (e.data?.orion === 'links' && e.data.edit) relink(e.data);
     if (e.data?.orion === 'picture') parent.postMessage({ orion: 'picture', id: e.data.id, ...picture(!!e.data.dark, String(e.data.face ?? '')) }, '*');
   });
