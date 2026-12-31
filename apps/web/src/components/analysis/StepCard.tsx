@@ -7,11 +7,11 @@ import { stepOf, unitMs, type Step } from '@/lib/analysis/steps';
 import type { Info, Series, Setting } from '@/lib/analysis/types';
 import { readingsCsv, save } from './export';
 import { Glyph } from './glyphs';
+import { Through, type Way } from './Through';
 import { Field } from './ToolCard';
 
 export interface Pair { id: string; name: string; before?: Series; after?: Series; ink?: string; from?: string; wrong?: string }
 type Full = Pair & { before: Series; after: Series };
-const ALL = '*all', THESE = '*these';
 
 /** How far one reading usually is from the next. */
 export function jump(s: Series): number { const most = gapLimit(s); let sum = 0, n = 0; for (let i = 1; i < s.v.length; i++) if (s.t[i] - s.t[i - 1] <= most) { sum += Math.abs(s.v[i] - s.v[i - 1]); n++; } return n ? sum / n : NaN; }
@@ -68,11 +68,11 @@ const tags = new WeakMap<object, number>(); let count = 0;
 const tagOf = (s: Series) => { let n = tags.get(s); if (!n) tags.set(s, (n = ++count)); return n; };
 
 /** The result of work on one line, or on several at once. The lines are in the graph right above; here is what it did, and its settings. */
-export function StepCard({ steps, info, inputs, every, pairs, waiting, tz, onChange, onInput, onAgain, onNext, onRemove }: {
-  /** One step, or the steps that were made together. */ steps: Step[]; info?: Info; inputs: Array<{ key: string; label: string }>; /** The lines of the graph. */ every: string[]; pairs: Pair[]; waiting: boolean; tz: string;
-  onChange: (next: Partial<Step>) => void; onInput: (keys: string[]) => void; onAgain: () => void; onNext: () => void; onRemove: () => void;
+export function StepCard({ steps, info, own, more, pairs, waiting, tz, onChange, onAdd, onDrop, onAgain, onNext, onRemove }: {
+  /** One step, or the steps that were made together. */ steps: Step[]; info?: Info; /** What goes through it, and what else could. */ own: Way[]; more: Way[]; pairs: Pair[]; waiting: boolean; tz: string;
+  onChange: (next: Partial<Step>) => void; onAdd: (keys: string[]) => void; onDrop: (key: string) => void; onAgain: () => void; onNext: () => void; onRemove: () => void;
 }) {
-  const step = steps[0], def = stepOf(step.type)!, many = steps.length > 1, under = !!step.below || !def.sameUnit, ready = pairs.filter((p): p is Full => !!p.before && !!p.after), bad = pairs.filter(p => p.wrong), whole = many && steps.length === every.length && steps.every(s => every.includes(s.on));
+  const step = steps[0], def = stepOf(step.type)!, many = steps.length > 1, under = !!step.below || !def.sameUnit, ready = pairs.filter((p): p is Full => !!p.before && !!p.after), bad = pairs.filter(p => p.wrong);
   const set = (id: string, v: Setting) => {
     // Another unit says the same length in other words, so the number goes along.
     const was = info && id === 'by' ? def.params(info, step.params).find(p => p.id === 'by')?.value : undefined, n = Number(step.params.n);
@@ -84,9 +84,8 @@ export function StepCard({ steps, info, inputs, every, pairs, waiting, tz, onCha
         <div className="bench-card-tools">{ready.length > 0 && <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Save the result as a spreadsheet (CSV)" aria-label={`Save as CSV: ${def.name}`} onClick={() => save(readingsCsv(ready.map(p => p.after), tz), `${def.name} ${many ? `${steps.length} lines` : pairs[0].name}.csv`)}><FileSpreadsheet size={14} /></button>}
           <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Add another one, to compare settings" aria-label={`Add another ${def.name}`} onClick={onAgain}><Copy size={13} /></button>
           <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Remove" aria-label={`Remove ${def.name}`} onClick={onRemove}><X size={14} /></button></div></header>
+      <Through own={own} more={more} onAdd={onAdd} onDrop={onDrop} />
       <div className="bench-set">
-        <label><span>Works on</span><Select size="sm" value={many ? THESE : step.on} menuMinWidth={240} onChange={v => v !== THESE && onInput(v === ALL ? every : [v])}
-          options={[...(many ? [{ value: THESE, label: whole ? (every.length === 2 ? 'Both lines' : `All ${steps.length} lines`) : `${steps.length} lines` }] : []), ...(every.length > 1 && !whole ? [{ value: ALL, label: every.length === 2 ? 'Both lines' : `All ${every.length} lines` }] : []), ...inputs.map(c => ({ value: c.key, label: c.label }))]} /></label>
         {info && def.params(info, step.params).map(p => <Field key={p.id} param={p} value={step.params[p.id] ?? p.value} onChange={v => set(p.id, v)} />)}
         <label><span>Draw it</span><Select size="sm" value={step.hidden ? 'no' : under ? 'under' : 'over'} onChange={v => onChange({ hidden: v === 'no' ? true : undefined, ...(def.sameUnit && v !== 'no' ? { below: v === 'under' ? true : undefined } : {}) })}
           options={[...(def.sameUnit ? [{ value: 'over', label: many ? 'Over the signals' : 'Over the signal' }] : []), { value: 'under', label: 'In its own graph' }, { value: 'no', label: 'Not at all' }]} /></label>

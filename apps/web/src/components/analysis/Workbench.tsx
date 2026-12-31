@@ -21,6 +21,8 @@ import { WORKED, type Layers } from './layers';
 import { Library, type Chip } from './Library';
 import { Glyph } from './glyphs';
 import { StepCard } from './StepCard';
+import { grow, plan, without } from './sections';
+import { Through, type Way } from './Through';
 import { ToolCard } from './ToolCard';
 
 const TRIAL = 'trial', trialOf = (id: string) => id.startsWith(TRIAL);
@@ -66,7 +68,9 @@ export function Workbench({ devices, owned, waves, lines, nameOf, from, to, live
     [...picked, ...worked].forEach(add); value.tools.forEach(t => Object.entries(t.params).forEach(([k, v]) => k[0] === '@' && add(v))); return Object.fromEntries(Object.entries(out).map(([d, s]) => [d, [...s].sort()]));
   }, [picked, worked, sources, value.tools]);
   const wanted = useMemo(() => [...picked, ...worked], [picked, worked]);
-  const { series, pending, stale, failed, again, wrong } = useReadings(wanted, sources, slow, period.from, period.to, null);
+  /* What goes through a tool need not be on the graph, but its readings are needed to compare with. */
+  const loaded = useMemo(() => [...new Set([...wanted, ...worked.map(id => sources.get(id)!.of!)])], [wanted, worked, sources]);
+  const { series, pending, stale, failed, again, wrong } = useReadings(loaded, sources, slow, period.from, period.to, null);
 
   const infos = useMemo(() => {
     const out = new Map<string, Info>(), on = new Set(picked);
@@ -82,11 +86,12 @@ export function Workbench({ devices, owned, waves, lines, nameOf, from, to, live
   const targets = useMemo(() => { const own = choices.filter(c => aim.includes(c.key)).map(c => c.key); return own.length ? own : choices.slice(0, 1).map(c => c.key); }, [choices, aim]), every = useMemo(() => choices.filter(c => c.key[0] !== STEP).map(c => c.key), [choices]), infoOf = (key: string) => devices.map(d => infos.get(`${d}|${key}`)).find(Boolean);
 
   /* ── what was worked out, drawn with the signal over the whole screen ── */
+  const groups = useMemo(() => steps.flatMap((_, i) => { const own = party(steps, i, p => p.set ?? ''); return own[0] === i ? [own.map(k => steps[k])] : []; }), [steps]);
   const tried = useMemo<Step[]>(() => {
-    if (!trying || steps.length + targets.length > MOST_STEPS) return []; const made = stepsFor(trying, targets, infoOf, TRIAL);
+    if (!trying) return []; const { made } = plan(steps, groups, trying, targets, aim.length > 0, infoOf, undefined, TRIAL); if (steps.length + made.length > MOST_STEPS) return [];
     // Under the graph the tools would be pushed away from the pointer by a new graph, so there only a line over the signal is shown.
     return rail || made.every(p => !p.below && stepOf(p.type)!.sameUnit) ? made : [];
-  }, [rail, trying, targets, steps.length, infos]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rail, trying, targets, aim, steps, groups, infos]); // eslint-disable-line react-hooks/exhaustive-deps
   const drawn = useMemo(() => (tried.length ? sourcesOf(devices, owned, waves, value.formulas, nameOf, [...steps, ...tried]) : sources), [tried, sources]); // eslint-disable-line react-hooks/exhaustive-deps
   const visible = useMemo(() => [...drawn.values()].filter(s => s.step && !s.step.hidden).map(s => s.id), [drawn]);
   const onScreen = useReadings(visible, drawn, slow, screen.from, screen.to, null);
@@ -112,7 +117,7 @@ export function Workbench({ devices, owned, waves, lines, nameOf, from, to, live
   const put = useCallback((tools: Analysis['tools']) => onChange({ tools, auto: false }), [onChange]);
   /* ── which result is on show ── */
   const at = /^t:(\d+)$/.exec(wish), stepAt = steps.findIndex(p => `s:${p.id}` === wish), toolAt = at && open[Number(at[1])] ? Number(at[1]) : -1;
-  const groups = useMemo(() => steps.flatMap((_, i) => { const own = party(steps, i, p => p.set ?? ''); return own[0] === i ? [own.map(k => steps[k])] : []; }), [steps]), sets = useMemo(() => open.flatMap((_, i) => { const own = party(open, i, setOf); return own[0] === i ? [own] : []; }), [open]);
+  const sets = useMemo(() => open.flatMap((_, i) => { const own = party(open, i, setOf); return own[0] === i ? [own] : []; }), [open]);
   const count = groups.length + sets.length, shown = wish === 'sum' || (wish === 'all' && count > 1) || stepAt >= 0 || toolAt >= 0 ? wish : 'sum', active = groups.find(g => g.some(p => `s:${p.id}` === shown)), using = shown[0] === 't' ? sets.find(g => g.includes(toolAt)) : undefined;
   /* Whatever was asked for has to be in sight, together with the graph it belongs to. */
   const see = (id: string) => { setWish(id); setTray(false); const look = () => { const top = out.current?.getBoundingClientRect().top ?? 0; if (top < (id[0] === 's' && id !== 'sum' ? 330 : 60) || top > innerHeight * 0.6) onSee(); out.current?.querySelector('[role=tab][aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
@@ -122,11 +127,20 @@ export function Workbench({ devices, owned, waves, lines, nameOf, from, to, live
     if (open.length + made.length > MOST_TOOLS) { toast(`${MOST_TOOLS} results can be open at once. Close some first.`); return; }
     put([...open, ...made]); see(`t:${open.length}`);
   };
+  const fedBy = (i: number) => String(open[i].params['@x'] ?? matches.find(m => m.tool.id === open[i].id)?.on?.id ?? '');
+  /* Settings in the unit of the parameter, such as a limit, only go along when the unit is the same. */
+  const join = (g: number[], ids: string[]) => {
+    if (open.length + ids.length > MOST_TOOLS) { toast(`${MOST_TOOLS} results can be open at once. Close some first.`); return; }
+    const first = open[g[0]], set = setOf(first) || Date.now().toString(36), unit = infos.get(fedBy(g[0]))?.unit, end = g[g.length - 1] + 1, named = open.map((t, i) => (g.includes(i) ? { ...t, params: { ...t.params, '@x': fedBy(i), [SET]: set } } : t));
+    put([...named.slice(0, end), ...ids.map(x => ({ id: first.id, params: { ...(infos.get(x)?.unit === unit ? first.params : {}), '@x': x, [SET]: set } })), ...named.slice(end)]);
+  };
   const openTool = (id: string) => {
     const tool = toolOf(id)!, on = matches.find(m => m.tool.id === id)?.on;
     // Every line to work on, unless the tool suits another one far better and nobody chose.
     const xs = tool.takes === 'one' ? targets.flatMap(k => infoOf(k) ?? []).filter(x => { const f = tool.fit(x, ctx); return f.state !== 'no' && (aim.length || f.state === 'best' || !on); }) : [];
-    const same = sets.find(g => open[g[0]].id === id && (tool.takes !== 'one' || g.map(i => open[i].params['@x'] ?? '').sort().join() === xs.map(x => x.id).sort().join())); if (same) return see(`t:${same[0]}`);
+    // One section for each tool. Another parameter joins it.
+    const home = using && open[using[0]].id === id ? using : sets.find(g => open[g[0]].id === id);
+    if (home) { const extra = aim.length ? xs.filter(x => !home.some(i => fedBy(i) === x.id)) : []; if (extra.length) join(home, extra.map(x => x.id)); return see(`t:${home[0]}`); }
     const set = Date.now().toString(36); add(xs.length ? xs.map(x => ({ id, params: { '@x': x.id, ...(xs.length > 1 ? { [SET]: set } : {}) } })) : [{ id, params: {} }]);
   };
   const last = (left: Step[]) => (left.length ? `s:${left[left.length - 1].id}` : 'sum');
@@ -145,19 +159,15 @@ export function Workbench({ devices, owned, waves, lines, nameOf, from, to, live
 
   /* ── work on the signal ── */
   const keep = (made: Step[], left = steps) => { if (left.length + made.length > MOST_STEPS) { toast(`${MOST_STEPS} worked-out lines fit here. Remove some first.`); return; } setTrying(null); onChange({ steps: [...left, ...made] }); if (made.length) see(`s:${made[0].id}`); };
-  const worksOn = (g: Step[], keys: string[]) => g.length === keys.length && g.every(p => keys.includes(p.on));
-  /* Asking for the same thing twice opens the one there is. Another one is a button on its card. */
-  const addStep = (type: StepType) => { const old = groups.find(g => g[0].type === type && worksOn(g, targets)); if (old) { setTrying(null); see(`s:${old[0].id}`); } else keep(stepsFor(type, targets, infoOf)); };
-  const setSteps = (g: Step[], next: Partial<Step>) => onChange({ steps: steps.map(p => (g.includes(p) ? { ...p, ...next } : p)) });
-  /* Whatever was built on a removed step goes with it. */
-  const without = (g: Step[]) => { const gone = new Set(g.map(p => `${STEP}${p.id}`)); return steps.filter(p => { if (gone.has(`${STEP}${p.id}`) || gone.has(p.on)) { gone.add(`${STEP}${p.id}`); return false; } return true; }); };
-  const drop = (g: Step[]) => { const left = without(g); onChange({ steps: left }); if (active && !left.some(p => active.includes(p))) setWish(left.length ? last(left) : open.length ? 't:0' : 'sum'); };
-  /* The settings stay, unless the other line has a very different pace and they would mean something else. */
-  const feed = (g: Step[], keys: string[]) => {
-    const p = g[0], was = infoOf(p.on), like = (x?: Info) => !!was && !!x && was.fast === x.fast && Math.abs(Math.log(was.step / x.step)) < 0.7, x = infoOf(keys[0]); if (!x) return;
-    if (g.length === 1 && keys.length === 1) return setSteps(g, { on: keys[0], ...(like(x) ? {} : { params: startWith(p.type, x) }) });
-    keep(stepsFor(p.type, keys, infoOf).map(q => ({ ...q, ...(like(infoOf(q.on)) ? { params: p.params } : {}), ...(p.hidden ? { hidden: true } : {}) })), without(g));
+  /* One section for each tool: another parameter joins the section there is. A second one, to compare settings, is a button on its card. */
+  const addStep = (type: StepType) => {
+    const next = plan(steps, groups, type, targets, aim.length > 0, infoOf, active); setTrying(null);
+    if (next.made.length) { if (next.steps.length > MOST_STEPS) { toast(`${MOST_STEPS} worked-out lines fit here. Remove some first.`); return; } onChange({ steps: next.steps }); } if (next.show) see(`s:${next.show}`);
   };
+  const setSteps = (g: Step[], next: Partial<Step>) => onChange({ steps: steps.map(p => (g.includes(p) ? { ...p, ...next } : p)) });
+  const drop = (g: Step[]) => { const left = without(steps, g); onChange({ steps: left }); if (active && !left.some(p => active.includes(p))) setWish(left.length ? last(left) : open.length ? 't:0' : 'sum'); };
+  const widen = (g: Step[], keys: string[]) => { const next = grow(steps, g, keys); if (next.steps.length > MOST_STEPS) { toast(`${MOST_STEPS} worked-out lines fit here. Remove some first.`); return; } onChange({ steps: next.steps }); setWish(`s:${g[0].id}`); };
+  const narrow = (g: Step[], key: string) => { const gone = g.filter(p => p.on === key), rest = g.find(p => p.on !== key); if (!rest) return; onChange({ steps: without(steps, gone) }); setWish(`s:${rest.id}`); };
   const inkOf = (id: string) => lines.find(l => l.id === id)?.color ?? overlays.find(o => o.line.field === id)?.line.color;
   const onTool = shown.startsWith('t:') || shown === 'all', only = devices.length === 1 && active?.length === 1 && !active[0].hidden ? active[0] : null, front = only ? `${WORKED}|${devices[0]}|${STEP}${only.id}` : null;
   const base = only ? overlays.find(o => o.line.field === `${devices[0]}|${only.on}`)?.line.id ?? `${devices[0]}|${only.on}` : null, trial = tried.length ? `${stepOf(tried[0].type)!.name}${tried.length > 1 ? `, ${tried.length} lines` : ''}` : null;
@@ -171,20 +181,30 @@ export function Workbench({ devices, owned, waves, lines, nameOf, from, to, live
   const wrongOf = (id: string) => onScreen.wrong.get(id) ?? wrong.get(id);
 
   if (!picked.length) return <div className="bench"><p className="bench-note">Choose a parameter above and its tools and results appear here.</p></div>;
+  /* Everything the devices measure can go through a tool, also what has no line on the graph. */
+  const plain = [...new Map([...picked.map(id => sources.get(id)!), ...sources.values()].filter(x => !x.step).map(x => [x.key, x])).values()], nameFor = (x: { key: string; device: string; label: string }) => (devices.length > 1 ? x.label.replace(`${nameOf(x.device)}, `, '') : x.label);
   const stepCard = (g: Step[]) => {
-    const p = g[0], first = steps.indexOf(p), key = (q: Step) => `${STEP}${q.id}`, later = new Set(steps.slice(first).map(key));
-    return <StepCard key={p.id} steps={g} info={infoOf(key(p))} inputs={choices.filter(c => !later.has(c.key))} every={every} waiting={pending || stale} tz={tz}
+    const p = g[0], first = steps.indexOf(p), key = (q: Step) => `${STEP}${q.id}`, later = new Set(steps.slice(first).map(key)), on = new Set(g.map(q => q.on)), fast = infoOf(p.on)?.fast;
+    const way = (k: string, label: string): Way => ({ key: k, label, ink: inkOfKey(k), drawn: every.includes(k), ...(infoOf(k)?.fast !== fast ? { no: fast ? 'It is measured slowly, so these settings do not suit it.' : 'It is a fast signal, so these settings do not suit it.' } : {}) }), all = [...plain.map(x => way(x.key, nameFor(x))), ...choices.filter(c => c.key[0] === STEP && !later.has(c.key)).map(c => way(c.key, c.label))];
+    return <StepCard key={p.set ?? p.id} steps={g} info={infoOf(key(p))} waiting={pending || stale} tz={tz} onAdd={keys => widen(g, keys)} onDrop={k => narrow(g, k)} more={all.filter(w => !on.has(w.key))}
+      own={g.map(q => ({ key: q.on, label: all.find(w => w.key === q.on)?.label ?? 'Not on this device', drawn: true, ink: inkOfKey(key(q)) ?? inkOfKey(q.on) }))}
       pairs={g.flatMap(q => devices.filter(d => sources.has(`${d}|${key(q)}`)).map(d => { const id = `${d}|${key(q)}`, of = `${d}|${q.on}`; return { id, name: sources.get(of)?.label ?? '', before: series.get(of), after: series.get(id), ink: inkOf(id), from: inkOf(of), wrong: wrongOf(id) }; }))}
-      onChange={next => setSteps(g, next)} onInput={keys => feed(g, keys)} onRemove={() => drop(g)} onNext={() => { setAim(g.map(key)); setTray(true); toast(g.length > 1 ? 'The tools now work on these results. Choose one.' : 'The tools now work on this result. Choose one.'); }}
+      onChange={next => setSteps(g, next)} onRemove={() => drop(g)} onNext={() => { setAim(g.map(key)); setTray(true); toast(g.length > 1 ? 'The tools now work on these results. Choose one.' : 'The tools now work on this result. Choose one.'); }}
       onAgain={() => { const id = Date.now().toString(36); keep(g.map((q, i) => ({ ...q, id: `${id}${i.toString(36)}`, ...(q.set ? { set: id } : {}) }))); }} />;
   };
   const toolCard = (i: number) => { const t = open[i]; return <ToolCard key={`${t.id}${t.params['@x'] ?? ''}${open.slice(0, i).filter(o => o.id === t.id).length}`} tool={toolOf(t.id)!} params={t.params} ctx={ctx} infos={infos} sources={sources} slow={slow} tz={tz} onShow={onShow} onAgain={() => { const { [SET]: _, ...own } = t.params; add([{ id: t.id, params: own }]); }} onRemove={() => close([i])} onParams={params => put(open.map((o, k) => (k === i ? { ...o, params } : o)))} />; };
+  /* The same row for the tools that look at one parameter: one card for each. */
+  const feeding = (g: number[]) => {
+    const tool = toolOf(open[g[0]].id)!; if (tool.takes !== 'one') return null; const ids = g.map(fedBy);
+    const way = (id: string): Way => { const x = infos.get(id), f = x && tool.fit(x, ctx); return { key: id, label: x?.label ?? 'Not on this device', ink: inkOf(id), drawn: picked.includes(id), ...(f?.state === 'no' ? { no: `Not now: ${f.why}.` } : {}) }; };
+    return <Through key={open[g[0]].id} own={ids.map((id, i) => ({ ...way(id), key: String(g[i]) }))} more={[...new Set([...picked, ...infos.keys()])].filter(id => !ids.includes(id)).map(way)} onAdd={more => join(g, more)} onDrop={i => close([Number(i)])} />;
+  };
   const inkOfKey = (key: string) => (devices.length === 1 ? inkOf(`${devices[0]}|${key}`) : undefined), lineOf = (key: string) => (devices.length > 1 ? null : key[0] === STEP ? `${WORKED}|${devices[0]}|${key}` : `${devices[0]}|${key}`), whole = (n: number) => `${n} lines`;
   const tabs = [...groups.map(g => ({ id: `s:${g[0].id}`, on: g === active, name: stepOf(g[0].type)!.name, of: g.length > 1 ? whole(g.length) : infoOf(g[0].on)?.label, art: `+${g[0].type}`, ink: g.length > 1 ? undefined : inkOfKey(`${STEP}${g[0].id}`), shut: () => drop(g) })),
     ...sets.map(g => ({ id: `t:${g[0]}`, on: g === using, name: toolOf(open[g[0]].id)!.name, of: g.length > 1 ? whole(g.length) : infos.get(String(open[g[0]].params['@x'] ?? ''))?.label, art: open[g[0]].id, ink: undefined, shut: () => close(g) }))];
   const chips: Chip[] = [...choices.filter(c => c.key[0] !== STEP).map(c => ({ keys: [c.key], label: c.label, ink: inkOfKey(c.key), line: lineOf(c.key) })),
     ...groups.map(g => { const keys = g.map(p => `${STEP}${p.id}`), label = choices.find(c => c.key === keys[0])?.label ?? '', tail = choices.find(c => c.key === g[0].on)?.label ?? ''; return { keys, label: g.length > 1 ? `${label.endsWith(tail) ? label.slice(0, label.length - tail.length) : `${label}, `}${whole(g.length)}` : label, art: `+${g[0].type}`, line: g.length > 1 ? null : lineOf(keys[0]) }; })];
-  const tools = <Library matches={matches} good={good} ready={known} open={open.map(t => t.id)} done={groups.filter(g => worksOn(g, targets)).map(g => g[0].type)} full={steps.length + targets.length > MOST_STEPS} first={picked[0]} chips={chips} every={every} targets={targets} setTargets={setAim} onPoint={onPoint} onOpen={openTool} onStep={addStep} onTry={setTrying} />;
+  const tools = <Library matches={matches} good={good} ready={known} open={open.map(t => t.id)} done={groups.map(g => g[0].type)} full={steps.length + targets.length > MOST_STEPS} first={picked[0]} chips={chips} every={every} targets={targets} setTargets={setAim} onPoint={onPoint} onOpen={openTool} onStep={addStep} onTry={setTrying} />;
   return (
     <div className={`bench ${rail ? '' : 'has-rail'}`}>
       {rail ? createPortal(tools, rail) : <div className={`bench-tray ${tray ? 'is-open' : ''}`}><button type="button" className="btn btn-primary bench-pick" aria-expanded={tray} onClick={() => setTray(!tray)}>Choose a tool <ChevronDown size={14} /></button>{tools}</div>}
@@ -209,19 +229,10 @@ export function Workbench({ devices, owned, waves, lines, nameOf, from, to, live
         <div className="out-foot"><button type="button" className="btn btn-sm" onClick={() => setEditing(editing === 'new' ? null : 'new')} aria-expanded={editing === 'new'}><Sigma size={13} /> New formula</button>
           <button type="button" className="btn btn-sm" disabled={!series.size} title="Every reading the tools work from, and the signals worked out from them, as CSV" onClick={() => save(readingsCsv([...series.values()], tz), `Readings ${formatMoment(period.from, tz)}.csv`)}><Download size={13} /> Readings</button>{more}</div>
         {!count && <p className="bench-note">Choose a tool {rail ? 'on the left' : 'from the list'} and its result opens here, under the graph.</p>}
-      </> : <div className={`bench-cards ${shown === 'all' || (using?.length ?? 0) > 1 ? '' : 'is-one'}`} ref={cards}>{shown === 'all' ? <>{groups.map(stepCard)}{open.map((_, i) => toolCard(i))}</> : active ? stepCard(active) : using?.map(toolCard)}</div>}
+      </> : <>{using && feeding(using)}<div className={`bench-cards ${shown === 'all' || (using?.length ?? 0) > 1 ? '' : 'is-one'}`} ref={cards}>{shown === 'all' ? <>{groups.map(stepCard)}{open.map((_, i) => toolCard(i))}</> : active ? stepCard(active) : using?.map(toolCard)}</div></>}
       </div>
     </div>
   );
-}
-/**
- * New steps, one for each line. Fast signals are too dense to lie on top of each other, and several lines with their
- * results would be a tangle, so those get their own graph.
- */
-function stepsFor(type: StepType, keys: string[], infoOf: (key: string) => Info | undefined, id = Date.now().toString(36)): Step[] {
-  const xs = keys.flatMap(on => { const x = infoOf(on); return x ? [{ on, x }] : []; }), first = xs[0]?.x; if (!first) return [];
-  const own = startWith(type, first), like = (x: Info) => x.fast === first.fast && Math.abs(Math.log(x.step / first.step)) < 0.7, under = stepOf(type)!.sameUnit && (first.fast || xs.length > 1);
-  return xs.map(({ on, x }, i) => ({ id: `${id}${xs.length > 1 ? i.toString(36) : ''}`, type, on, params: like(x) ? own : startWith(type, x), ...(under ? { below: true } : {}), ...(xs.length > 1 ? { set: id } : {}) }));
 }
 const SUMS: Array<{ name: string; hint?: string; say: (m: Moments, x: Info) => string }> = [
   { name: 'Average', say: m => formatValue(m.mean, m.max - m.min) }, { name: 'RMS', hint: 'Root of the average square, measured from zero', say: m => formatValue(m.rms, m.max - m.min) }, { name: 'Std dev', hint: 'How far readings usually are from the average', say: m => formatValue(m.sd) },

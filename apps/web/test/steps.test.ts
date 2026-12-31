@@ -1,7 +1,8 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { jump, outcome, together } from '../src/components/analysis/StepCard';
 import { runStep, startWith, stepOf, unitMs, type StepType } from '../src/lib/analysis/steps';
 import { analysisFrom, MOST_STEPS } from '../src/components/analysis/data';
+import { grow, plan, stepsFor, without } from '../src/components/analysis/sections';
 import { SAME, toolOf } from '../src/lib/analysis/tools';
 import { TooLittle, type Info, type Series } from '../src/lib/analysis/types';
 
@@ -45,4 +46,25 @@ it('links keep what was made together, and older doubles point to the one that i
   const steps = Array.from({ length: MOST_STEPS + 5 }, (_, i) => ({ id: `s${i}`, type: 'mean', on: `p${i}`, params: { n: 5, by: 'h' }, set: i ? 'g1' : 'no good!' }));
   const got = analysisFrom({ steps })!; expect(got.steps).toHaveLength(MOST_STEPS); expect(got.steps![0]).not.toHaveProperty('set'); expect(got.steps![1]).toMatchObject({ set: 'g1', params: { n: 5, by: 'h' } });
   for (const [tool, step] of Object.entries(SAME)) { expect(toolOf(tool)).toBeTruthy(); expect(stepOf(step)).toBeTruthy(); }
+});
+
+describe('one section for each tool', () => {
+  const kinds: Record<string, Info> = Object.fromEntries([['a', MIN], ['b', MIN], ['c', 10 * MIN], ['f', 1]].map(([k, step]) => [k, { ...make(i => i), key: k, step, fast: step === 1 } as unknown as Info])), find = (k: string) => kinds[k[0] === '~' ? 'a' : k];
+  const sections = (steps: ReturnType<typeof stepsFor>) => { const by = new Map<string, typeof steps>(); steps.forEach(p => by.set(p.set ?? p.id, [...(by.get(p.set ?? p.id) ?? []), p])); return [...by.values()]; };
+  const press = (steps: ReturnType<typeof stepsFor>, keys: string[], id: string, chosen = true) => plan(steps, sections(steps), 'low', keys, chosen, find, undefined, id);
+  it('another parameter joins, with the same settings', () => {
+    const one = press([], ['a'], 'x'); expect(one.steps).toHaveLength(1);
+    const own = one.steps.map(p => ({ ...p, params: { ...p.params, f: 7 } })), two = press(own, ['b'], 'y');
+    expect(two.show).toBe(one.show); expect(sections(two.steps)).toHaveLength(1); expect(two.steps.map(p => [p.on, p.params.f, p.below])).toEqual([['a', 7, true], ['b', 7, true]]);
+    expect(press(two.steps, ['a', 'b'], 'z').made).toHaveLength(0); expect(press(two.steps, ['c'], 'z', false).made).toHaveLength(0);
+  });
+  it('several at once share settings that work for the slowest, and fast signals stand apart', () => {
+    const all = press([], ['a', 'c', 'f'], 'x').steps, [slow, fast] = sections(all);
+    expect(slow.map(p => p.on)).toEqual(['a', 'c']); expect(slow[0].params).toEqual(slow[1].params); expect(slow[0].params).toEqual(startWith('low', kinds.c)); expect(fast.map(p => p.on)).toEqual(['f']);
+    expect(new Set(all.map(p => p.id)).size).toBe(3);
+  });
+  it('a result gets its own section, and goes when its parameter is taken out', () => {
+    const both = press([], ['a', 'b'], 'x').steps, chain = press(both, [`~${both[0].id}`], 'y').steps; expect(sections(chain)).toHaveLength(2);
+    expect(without(chain, [both[0]]).map(p => p.on)).toEqual(['b']); expect(grow(both, both, ['a']).made).toHaveLength(0);
+  });
 });
