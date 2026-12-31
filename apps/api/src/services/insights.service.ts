@@ -54,8 +54,14 @@ export function findingsFor(e: DeviceExport, before: SeriesResult | null, tz: st
   const pace = waits.length >= 3 && long > usual * 1.75 ? long : usual, limit = Math.max(pace * 1.75, e.bucketMs * 2);
   // Silence up to the end of the period counts too: it is the most useful kind to hear about.
   const spans = e.t.length ? [...steps, e.to - e.t[e.t.length - 1]] : [];
-  const worst = spans.reduce((b, s, i) => (s > spans[b] ? i : b), 0);
-  if (pace && spans[worst] > limit) out.push({ kind: 'silence', weight: Math.min(95, (spans[worst] > limit * 2 ? 45 : 15) + (spans[worst] / span) * 200) /* one missed reading is hardly news */, tone: 'warn', t: e.t[worst], values: { duration: duration(spans[worst]), time: at(e.t[worst]) } });
+  // The wait must also be long next to the waits around it: a device that slows down for a while is still sending.
+  const quiet = (i: number) => {
+    const near = [...spans.slice(Math.max(0, i - 5), i), ...spans.slice(i + 1, i + 6)].sort((a, b) => b - a);
+    return near.length < 3 || spans[i] > near[Math.floor(near.length * 0.35)] * 1.75;
+  };
+  let worst = -1;
+  if (pace) spans.forEach((s, i) => { if (s > limit && (worst < 0 || s > spans[worst]) && quiet(i)) worst = i; });
+  if (worst >= 0) out.push({ kind: 'silence', weight: Math.min(95, (spans[worst] > limit * 2 ? 45 : 15) + (spans[worst] / span) * 200) /* one missed reading is hardly news */, tone: 'warn', t: e.t[worst], values: { duration: duration(spans[worst]), time: at(e.t[worst]) } });
 
   let metres = 0;
   for (let i = 1; i < e.track.length; i++) {

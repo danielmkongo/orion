@@ -31,6 +31,8 @@ describe('findings', () => {
     const every = (m: number) => Array.from({ length: 40 }, () => m);
     for (const m of [2, 5, 10, 15]) { expect(at([...every(m), m * 1.2, ...every(m)])).not.toContain('silence'); expect(at([...every(m), m * 2, ...every(m)])).toContain('silence'); }
     expect(at(Array.from({ length: 80 }, (_, i) => (i % 2 ? 15 : 0.05)))).not.toContain('silence'); // sent in pairs
+    const slower = [...Array.from({ length: 900 }, () => 1), ...Array.from({ length: 36 }, () => 15.1)]; // slows down, still sending
+    expect(at(slower)).not.toContain('silence'); expect(at([...slower, 40, ...every(15)])).toContain('silence');
   });
   it('does not call a machine that starts and stops odd', () => {
     expect(kinds(device(i => (i % 9 < 5 ? 0 : 55)))).not.toContain('spike');
