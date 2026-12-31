@@ -1,3 +1,4 @@
+import type { StepType } from '../steps';
 import { TooLittle, type Ctx, type Fit, type Info, type Job, type Result, type Role, type Tool } from '../types';
 import { electrical } from './electrical';
 import { frequency } from './frequency';
@@ -12,6 +13,8 @@ export const TOOLS: Tool[] = [...overview, ...odd, ...patterns, ...relations, ..
 export const toolOf = (id: string) => TOOLS.find(t => t.id === id);
 
 export interface Match { tool: Tool; fit: Fit; /** The parameter it suits best. */ on?: Info }
+/** These do the same as a tool that works on the signal, so that one is offered instead. Saved views that hold them still open. */
+export const SAME: Record<string, StepType> = { smooth: 'mean', rate: 'diff', total: 'int', filter: 'low' };
 /** How well every tool suits what is on screen: for a tool with one place, the parameter it suits best decides. */
 export function match(ctx: Ctx): Match[] {
   return TOOLS.map(tool => {

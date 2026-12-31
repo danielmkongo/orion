@@ -106,7 +106,7 @@ export function Timeline({ lines, view, store, height, tz, normalize = false, ar
 
     /* grid and axis */
     g.lineWidth = 1; g.textBaseline = 'middle'; g.textAlign = 'right';
-    for (const v of niceTicks(m.y0, m.y1, Math.max(3, Math.floor(p.innerH / 48)))) {
+    for (const v of niceTicks(m.y0, m.y1, Math.max(4, Math.floor(p.innerH / 48)))) {
       const at = Math.round(y(v)) + 0.5; if (at < PAD.top - 2 || at > base + 1) continue;
       g.globalAlpha = 0.6; g.strokeStyle = rule; g.beginPath(); g.moveTo(PAD.left, at); g.lineTo(edge, at); g.stroke(); g.globalAlpha = 1;
       g.fillStyle = dim; g.fillText(p.normalize ? `${v}%` : formatValue(v, m.y1 - m.y0), PAD.left - 10, at);

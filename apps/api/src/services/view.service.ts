@@ -16,13 +16,13 @@ function cleanAnalysis(raw: any): Record<string, unknown> | null {
   const from = time(raw.focus?.from), to = time(raw.focus?.to);
   return {
     open: flag(raw.open), auto: flag(raw.auto),
-    tools: items(raw.tools, 12).flatMap((t: any) => (str(t.id, 40) ? [{ id: str(t.id, 40), params: settings(t.params) }] : [])),
+    tools: items(raw.tools, 24).flatMap((t: any) => (str(t.id, 40) ? [{ id: str(t.id, 40), params: settings(t.params) }] : [])),
     kinds: settings(raw.kinds),
     formulas: items(raw.formulas, 20).flatMap((f: any) => (isFieldKey(f.key) && str(f.expr, 500)
       ? [{ key: f.key, label: str(f.label, 60) ?? f.key, unit: str(f.unit, 20) ?? '', expr: str(f.expr, 500) }] : [])),
     // Work done on the signal, in order: what was done, to which parameter, formula (`=`) or earlier step (`~`).
-    steps: items(raw.steps, 12).flatMap((s: any) => (/^\w{1,20}$/.test(str(s.id, 20) ?? '') && str(s.type, 20) && isFieldKey(String(s.on ?? '').replace(/^[=~]/, ''))
-      ? [{ id: s.id, type: str(s.type, 20), on: s.on, params: settings(s.params), ...(flag(s.hidden) ? { hidden: true } : {}), ...(flag(s.below) ? { below: true } : {}) }] : [])),
+    steps: items(raw.steps, 40).flatMap((s: any) => (/^\w{1,20}$/.test(str(s.id, 20) ?? '') && str(s.type, 20) && isFieldKey(String(s.on ?? '').replace(/^[=~]/, ''))
+      ? [{ id: s.id, type: str(s.type, 20), on: s.on, params: settings(s.params), ...(flag(s.hidden) ? { hidden: true } : {}), ...(flag(s.below) ? { below: true } : {}), ...(/^\w{1,20}$/.test(str(s.set, 20) ?? '') ? { set: s.set } : {}) }] : [])),
     ...(from && to && to > from ? { focus: { from, to } } : {}),
   };
 }

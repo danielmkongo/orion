@@ -104,7 +104,7 @@ export const overview: Tool[] = [
     id: 'trend', name: 'Trend', group: 'Overview', takes: 'one', words: 'long term drift slope regression',
     line: 'Whether the value drifts up or down over the whole period, and how sure that is.', when: 'To spot slow wear, drift or loss over days and months.',
     method: 'A straight line through all readings. The margin is a 95% interval that allows for neighbouring readings being alike, so a slow wander is not mistaken for a trend.',
-    fit: x => (is(x, 'state') ? no('Needs a measured value, not on and off') : counts(x) ? ok('A meter always goes up; “Rate of change” says more.') : x.fast ? ok(`A few seconds of samples show no long trend. Use ${x.label} RMS for that.`) : best(7, 'finds slow drift that is hard to see')),
+    fit: x => (is(x, 'state') ? no('Needs a measured value, not on and off') : counts(x) ? ok('A meter always goes up; “Differentiate” says more.') : x.fast ? ok(`A few seconds of samples show no long trend. Use ${x.label} RMS for that.`) : best(7, 'finds slow drift that is hard to see')),
     run: ({ x }) => {
       need(x, 10); const p = spanOf(x) > 4 * DAY ? { ms: DAY, name: 'day' } : per(x.step), d = thin(x.t, x.v, 4000), f = fitLine(d.t, d.v), m = t975(f.neff - 2) * f.se * p.ms, s = f.slope * p.ms, sure = Math.abs(s) > m, span = spanOf(x), u = `${x.unit ? `${x.unit} ` : ''}per ${p.name === 'h' ? 'hour' : p.name === 's' ? 'second' : p.name === 'min' ? 'minute' : p.name}`, line = (t: number) => f.at + f.slope * (t - f.mt), a = x.t[0], b = x.t[x.t.length - 1];
       return {

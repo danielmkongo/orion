@@ -10,13 +10,15 @@ import type { FieldInfo } from '@/components/charts/TelemetryExplorer';
 
 export const NONE: Analysis = { open: false, auto: true, tools: [], kinds: {}, formulas: [], steps: [] };
 export const FORMULA = '=', STEP = '~';
+/** Enough for every line of a large device at once. The server keeps as many. */
+export const MOST_TOOLS = 24, MOST_STEPS = 40;
 /** Reads what a link or a saved view carries, and nothing else that may be in there. */
 export function analysisFrom(raw: any): Analysis | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const obj = (v: any, max: number) => Object.fromEntries((v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v) : []).filter(([k, x]) => k.length <= 160 && !/[.$]/.test(k) && ['string', 'number', 'boolean'].includes(typeof x) && String(x).length <= 200).slice(0, max)) as Record<string, Setting>;
   const list = (v: any, max: number) => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object').slice(0, max) : []);
-  return { open: raw.open === true, auto: raw.auto !== false && !list(raw.tools, 1).length, tools: list(raw.tools, 12).filter(t => typeof t.id === 'string').map(t => ({ id: t.id, params: obj(t.params, 20) })), kinds: obj(raw.kinds, 100) as Record<string, string>, formulas: list(raw.formulas, 20).filter(f => /^[a-z_]\w*$/i.test(f.key) && typeof f.expr === 'string').map(f => ({ key: f.key, label: String(f.label ?? f.key).slice(0, 60), unit: String(f.unit ?? '').slice(0, 20), expr: f.expr.slice(0, 500) })),
-    steps: list(raw.steps, 12).filter(s => /^\w{1,20}$/.test(s.id) && stepOf(s.type) && typeof s.on === 'string' && s.on.length <= 160).map(s => ({ id: s.id, type: s.type as StepType, on: s.on, params: obj(s.params, 10), ...(s.hidden === true ? { hidden: true } : {}), ...(s.below === true ? { below: true } : {}) })),
+  return { open: raw.open === true, auto: raw.auto !== false && !list(raw.tools, 1).length, tools: list(raw.tools, MOST_TOOLS).filter(t => typeof t.id === 'string').map(t => ({ id: t.id, params: obj(t.params, 20) })), kinds: obj(raw.kinds, 100) as Record<string, string>, formulas: list(raw.formulas, 20).filter(f => /^[a-z_]\w*$/i.test(f.key) && typeof f.expr === 'string').map(f => ({ key: f.key, label: String(f.label ?? f.key).slice(0, 60), unit: String(f.unit ?? '').slice(0, 20), expr: f.expr.slice(0, 500) })),
+    steps: list(raw.steps, MOST_STEPS).filter(s => /^\w{1,20}$/.test(s.id) && stepOf(s.type) && typeof s.on === 'string' && s.on.length <= 160).map(s => ({ id: s.id, type: s.type as StepType, on: s.on, params: obj(s.params, 10), ...(s.hidden === true ? { hidden: true } : {}), ...(s.below === true ? { below: true } : {}), ...(/^\w{1,20}$/.test(s.set ?? '') ? { set: s.set } : {}) })),
     ...(Number(raw.focus?.from) > 0 && Number(raw.focus?.to) > Number(raw.focus?.from) ? { focus: { from: Number(raw.focus.from), to: Number(raw.focus.to) } } : {}) };
 }
 

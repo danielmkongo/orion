@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Download, FlaskConical, Hand, Image as ImageIcon, Link2, Maximize2, Minimize2, Minus, Plus, Radar, SquareDashedMousePointer, Star, Table2, X } from 'lucide-react';
+import { ArrowRight, ChevronDown, Download, FlaskConical, Hand, Image as ImageIcon, Link2, Maximize2, Minimize2, Minus, Plus, Radar, SlidersHorizontal, SquareDashedMousePointer, Star, Table2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import apiClient from '@/api/client';
 import { devicesApi } from '@/api/devices';
@@ -38,7 +38,7 @@ const MAX_DEVICES = 8, MAX_LINES = 20, MAX_RUNS = 8;
 const SPANS = [{ id: '100ms', label: '0.1 s', ms: 100 }, { id: '1s', label: '1 s', ms: 1000 }, { id: '10s', label: '10 s', ms: 10_000 }, { id: '1m', label: '1 min', ms: MINUTE }, { id: '10m', label: '10 min', ms: 10 * MINUTE }, ...RANGES, { id: '1y', label: '1Y', ms: 365 * DAY }];
 /** Lengths worth a button for a sensor this fast: from about fifty readings to a year. */
 const spansFor = (step: number) => { const near = SPANS.filter(s => s.ms < HOUR && s.ms >= step * 50); return [...near.slice(0, 4), ...SPANS.filter(s => s.ms >= HOUR && !(near.length > 1 && (s.id === '6h' || s.id === '90d')))]; };
-const KEPT = 'orion_explore', TABLE = 'orion_explore_table'; // the table is open until someone closes it, and then stays closed
+const KEPT = 'orion_explore', LINK = 'orion_explore_link', TABLE = 'orion_explore_table'; // the table is open until someone closes it, and then stays closed
 const EMPTY: ExploreState = { devices: [], fields: [], runs: [], comparing: false, stacked: false, normalize: false, area: false, span: DAY };
 
 /** `/explore?device=…`, or the whole picture as made by Copy link: `devices`, `fields`, `from` and `to`. */
@@ -54,6 +54,13 @@ function kept(): ExploreState | null {
   try { const s = JSON.parse(sessionStorage.getItem(KEPT) ?? 'null'); return s && Array.isArray(s.devices) && Array.isArray(s.fields) && Array.isArray(s.runs) ? { ...EMPTY, ...s } : null; } catch { return null; }
 }
 
+/** The address this tab was refreshed at, until another one is opened. Work done after opening a link would otherwise be lost by a refresh. */
+let refreshed = typeof performance !== 'undefined' && (performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload' ? location.pathname + location.search : null;
+const again = (): ExploreState | null => {
+  const here = location.pathname + location.search; if (refreshed !== here) { refreshed = null; return null; }
+  try { return sessionStorage.getItem(LINK) === here ? kept() : null; } catch { return null; }
+};
+
 /** Explore and Analytics are one page: the same devices, dates and scrolling graph, with the tools closed or open below it. */
 export function ExplorePage({ full = false }: { full?: boolean }) {
   const [query] = useSearchParams(), id = query.get('view');
@@ -61,7 +68,7 @@ export function ExplorePage({ full = false }: { full?: boolean }) {
   const [chosen, setChosen] = useState<{ n: number; view: SavedView } | null>(null);
   if (id && isPending) return <div className="page"><div className="skeleton" style={{ height: 320, marginTop: 40 }} /></div>;
   const linked = id ? views?.find(v => v.id === id) ?? null : null, view = chosen?.view ?? linked;
-  return <Explore key={`${full}${query}#${chosen?.n ?? ''}`} full={full} opened={view} start={view?.state ?? stateFromLink(query) ?? kept() ?? EMPTY}
+  return <Explore key={`${full}${query}#${chosen?.n ?? ''}`} full={full} opened={view} start={view?.state ?? again() ?? stateFromLink(query) ?? kept() ?? EMPTY}
     notice={id && !linked ? (isError ? 'Saved views could not be loaded.' : 'That view was deleted, or its owner has not shared it.') : ''}
     onOpen={v => setChosen(c => ({ n: (c?.n ?? 0) + 1, view: v }))} />;
 }
@@ -108,7 +115,7 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
   /* One chosen part: while analysing it belongs to the analysis, so links and saved views carry it. */
   const marked = analysing ? analysis.focus ?? null : loose;
   const setMarked = useCallback((part: { from: number; to: number } | null) => { if (analysing) setAnalysis({ focus: part ?? undefined }); else setLoose(part); }, [analysing, setAnalysis]);
-  const [overlays, setOverlays] = useState<Overlay[]>([]), [lit, setLit] = useState<Lit | null>(null), [rail, setRail] = useState<HTMLDivElement | null>(null), narrow = useNarrow(), [clicked, setClicked] = useState<{ id: string } | null>(null), pickLine = useCallback((id: string) => setClicked({ id }), []), [wide, setWide] = useState(false);
+  const [overlays, setOverlays] = useState<Overlay[]>([]), [lit, setLit] = useState<Lit | null>(null), [rail, setRail] = useState<HTMLDivElement | null>(null), narrow = useNarrow(), [options, setOptions] = useState(false), [listed, setListed] = useState(false), [every, setEvery] = useState(false), [clicked, setClicked] = useState<{ id: string } | null>(null), pickLine = useCallback((id: string) => setClicked({ id }), []), [wide, setWide] = useState(false);
   useEffect(() => { if (!wide) return; const ui = useUIStore.getState(), was = ui.sidebarCollapsed; ui.setSidebarCollapsed(true); return () => useUIStore.getState().setSidebarCollapsed(was); }, [wide]);
   const remembered = useRef<Record<string, string[]>>({}); // parameters last chosen for each device
 
@@ -167,9 +174,12 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
     const inks = distinctColors(raw.map((_, i) => seriesColor(i))), dash = dashes(inks);
     return raw.map((l, i) => ({ ...l, color: inks[i], dash: dash[i] }));
   }, [state.runs, selected, owned, waves]);
+  const many = full && fields.length > 8;
   const chosenFields = useMemo(() => selected.map(k => fields.find(f => f.key === k)!).filter(Boolean), [selected, fields]);
   const comparing = state.comparing && state.runs.length > 0;
-  const over = useMemo(() => (comparing ? [] : overlays.filter(o => state.stacked || !o.below).map(o => o.line)), [comparing, overlays, state.stacked]), under = useMemo(() => (comparing || state.stacked ? [] : overlays.filter(o => o.below && (o.trial || !lit || lit.under === 'all' || o.line.field.endsWith(`|${lit.under}`))).map(o => o.line)), [comparing, overlays, state.stacked, lit]);
+  const over = useMemo(() => (comparing ? [] : overlays.filter(o => state.stacked || !o.below).map(o => o.line)), [comparing, overlays, state.stacked]), under = useMemo(() => (comparing || state.stacked ? [] : overlays.filter(o => o.below && (o.trial || !lit || lit.under === 'all' || lit.under.split(',').includes(o.line.field.slice(o.line.field.lastIndexOf('|') + 1)))).map(o => o.line)), [comparing, overlays, state.stacked, lit]);
+  /* Lines worked out together, in the same unit, share one graph. */
+  const lanes = useMemo(() => { const out = new Map<string, { what: string; unit: string; own: Array<{ line: TimeLine; of: string }> }>(); for (const o of overlays) if (under.includes(o.line)) { const k = `${o.group}|${o.line.unit}`; if (!out.has(k)) out.set(k, { what: o.what, unit: o.line.unit, own: [] }); out.get(k)!.own.push({ line: o.line, of: o.of }); } return [...out.values()]; }, [overlays, under]);
   const drawn = useMemo(() => (comparing ? runLines : over.length ? [...lines, ...over] : lines), [comparing, runLines, lines, over]), active = comparing ? runView : view;
   const front = pointed ?? pinned ?? (lit?.trial ? overlays.find(o => o.trial && !o.below)?.line.id : over.some(l => l.id === lit?.line) ? lit!.line : null) ?? null;
   const settled = drawn.length - (comparing ? 0 : overlays.filter(o => o.trial && over.includes(o.line)).length); // a preview comes and goes, and must not move the page
@@ -248,7 +258,7 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
 
   /* ── keeping and sharing ── */
   const current = useCallback((): ExploreState => ({ ...state, ...(full ? { analysis: { ...(state.analysis ?? NONE), open: true } } : {}), devices, fields: selected, comparing, ...(view.live ? { span: whole(view.span, view.span), from: undefined, to: undefined } : { from: whole(view.from, view.span), to: whole(view.to, view.span), span: undefined }) }), [state, devices, selected, comparing, view, full]);
-  useEffect(() => { if (!devices.length || !selected.length) return; try { sessionStorage.setItem(KEPT, JSON.stringify({ ...current(), fields: state.fields, analysis: state.analysis && { ...state.analysis, open: !full && state.analysis.open } })); } catch { /* private window */ } }, [current, state.fields, state.analysis, full, rest, devices.length, selected.length]);
+  useEffect(() => { if (!devices.length || !selected.length) return; try { sessionStorage.setItem(KEPT, JSON.stringify({ ...current(), fields: state.fields, analysis: state.analysis && { ...state.analysis, open: !full && state.analysis.open } })); sessionStorage.setItem(LINK, location.pathname + location.search); } catch { /* private window */ } }, [current, state.fields, state.analysis, full, rest, devices.length, selected.length]);
   const linkOf = (where: 'explore' | 'analytics', open?: string) => {
     const s = current(), q = new URLSearchParams();
     if (open) q.set('view', open);
@@ -270,13 +280,18 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
   const height = full ? (lit?.tool ? 200 : Math.max(240, Math.min(400, 160 + settled * 12))) : Math.max(380, Math.min(560, 200 + drawn.length * 18));
 
   const zooms = <span className="explorer-zoom"><button type="button" className="btn btn-sm btn-icon" title="Zoom out" aria-label="Zoom out" onClick={() => zoom(1.6)}><Minus size={14} /></button><button type="button" className="btn btn-sm btn-icon" title="Zoom in" aria-label="Zoom in" onClick={() => zoom(0.625)}><Plus size={14} /></button></span>;
+  const layout = settled > 1 && <>{settled > 1 && <div className="seg" role="group" aria-label="Graph layout">
+      <button type="button" aria-pressed={!state.stacked} className={state.stacked ? '' : 'on'} onClick={() => change({ stacked: false })}>Overlaid</button>
+      <button type="button" aria-pressed={state.stacked} className={state.stacked ? 'on' : ''} onClick={() => change({ stacked: true })}>Stacked</button>
+      </div>}
+      {settled > 1 && !state.stacked && <button type="button" className={`btn btn-sm ${state.normalize ? 'btn-on' : ''}`} aria-pressed={state.normalize} onClick={() => change({ normalize: !state.normalize })} title="Draw each line from its own lowest (0%) to its own highest (100%), to compare shapes">Normalize</button>}</>;
   const area = marked && !comparing && <div className="explore-marked" role="status"><span><b>{formatDuration(marked.to - marked.from)}</b> {formatMoment(marked.from, tz, exactly(marked.to - marked.from))} to {formatMoment(marked.to, tz, exactly(marked.to - marked.from))}</span>
             {!analysing && <button type="button" className="btn btn-sm btn-primary" onClick={() => { setAnalysis({ open: true, focus: marked }); setLoose(null); }}><FlaskConical size={13} /> Analyze this area</button>}
             <button type="button" className="btn btn-sm" title="Keep it as a run, to compare with others from the start" onClick={() => addRuns(marked.from, marked.to)}>Add as a run</button>
             <button type="button" className="btn btn-sm" onClick={() => { const pad = analysing ? (marked.to - marked.from) * 0.05 : 0; view.go(marked.from - pad, marked.to + pad); if (!analysing) setMarked(null); }}>Zoom in</button>
             <button type="button" className="btn btn-sm" onClick={() => setMarked(null)}><X size={13} /> {analysing ? 'Use everything on screen' : 'Clear'}</button></div>;
   const bench = analysing && !comparing && lines.length > 0 && ready && (!full || narrow || rail) && <Suspense fallback={<div className="skeleton" style={{ height: 220, marginTop: 24 }} />}>
-    <Workbench devices={devices} owned={owned} waves={waves} lines={lines} layers={layers} onOverlays={setOverlays} onLit={setLit} onSee={seeGraph} pick={clicked} rail={full && !narrow ? rail : null} nameOf={nameOf} from={rest.from} to={rest.to} live={live} step={Number.isFinite(extents.step) ? extents.step : MINUTE} tz={tz} value={analysis} onChange={setAnalysis}
+    <Workbench devices={devices} owned={owned} waves={waves} lines={lines} layers={layers} onOverlays={setOverlays} onLit={setLit} onSee={seeGraph} onPoint={setPointed} pick={clicked} rail={full && !narrow ? rail : null} nameOf={nameOf} from={rest.from} to={rest.to} live={live} step={Number.isFinite(extents.step) ? extents.step : MINUTE} tz={tz} value={analysis} onChange={setAnalysis}
       onShow={t => { showMoment(t); plot.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }} more={!full && <Link className="btn btn-sm" to={linkOf('analytics')}>Open in Analytics <ArrowRight size={13} /></Link>} />
   </Suspense>;
 
@@ -284,7 +299,7 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
     <div className={`page explore ${full ? 'is-analytics' : ''}`}>
       <div className="ph"><div>
         <h1><em>{full ? 'Analytics' : 'Explore'}</em>.</h1>
-        <p className="lede">{full ? 'Choose a tool and its result opens under the graph.' : 'Drag the graph sideways to go back in time. Pinch, or hold Ctrl and scroll, to zoom.'}</p>
+        {!full && <p className="lede">Drag the graph sideways to go back in time. Pinch, or hold Ctrl and scroll, to zoom.</p>}
       </div>
         <div className="meta explore-meta">
           <ViewsMenu current={current} open={saved} onOpen={v => (v && v.id !== saved?.id ? onOpen(v) : setSaved(v))} />
@@ -297,34 +312,35 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
       <div className={`telemetry-layout ${wide ? 'is-wide' : ''}`}>
         <aside>
           <div className="explore-devs">
-          {all.length > 8 && <input className="input" placeholder="Find a device" value={filter} onChange={e => setFilter(e.target.value)} style={{ marginBottom: 10 }} />}
+          {all.length > 8 && (!full || listed) && <input className="input" placeholder="Find a device" value={filter} onChange={e => setFilter(e.target.value)} style={{ marginBottom: 10 }} />}
           <div className="telemetry-devices">
             {isLoading && [0, 1, 2].map(i => <div key={i} className="skeleton" style={{ height: 46, marginBottom: 6 }} />)}
-            {shown.map(d => {
+            {(full && !listed ? all.filter(d => devices.includes(d._id)) : shown).map(d => {
               const { Icon } = getCategoryIconInfo(d.category), isOn = devices.includes(d._id);
               return (
                 <div key={d._id} className={`map-row explore-device ${isOn ? 'is-on' : ''}`}>
-                  <button type="button" className="map-row-main" aria-current={isOn} onClick={() => only(d._id)}><Icon size={15} /><span><b>{d.name}</b><small>{d.lastSeenAt ? timeAgo(d.lastSeenAt) : 'Never seen'}</small></span></button>
-                  {all.length > 1 && <label title={isOn ? 'Take off the graph' : 'Add to the graph'}><input type="checkbox" checked={isOn} disabled={isOn && devices.length === 1} aria-label={`Show ${d.name} on the graph too`} onChange={() => also(d._id)} /></label>}
+                  <button type="button" className="map-row-main" aria-current={isOn} onClick={() => { if (full && !listed) return setListed(true); only(d._id); setListed(false); }}><Icon size={15} /><span><b>{d.name}</b><small>{d.lastSeenAt ? timeAgo(d.lastSeenAt) : 'Never seen'}</small></span></button>
+                  {all.length > 1 && (!full || listed) && <label title={isOn ? 'Take off the graph' : 'Add to the graph'}><input type="checkbox" checked={isOn} disabled={isOn && devices.length === 1} aria-label={`Show ${d.name} on the graph too`} onChange={() => also(d._id)} /></label>}
                 </div>
               );
             })}
             {!isLoading && !all.length && <p className="dim" style={{ fontSize: 13 }}>No devices yet. <Link className="acc" to="/devices">Add the first one</Link>.</p>}
           </div>
-          {all.length > 1 && <p className="explore-hint">Tick more devices to put them on one graph.</p>}
+          {all.length > 1 && (!full || listed) && <p className="explore-hint">Tick more devices to put them on one graph.</p>}
+          {full && all.length > 1 && <button type="button" className="over-link explore-other" aria-expanded={listed} onClick={() => setListed(!listed)}>{listed ? 'Done' : 'Change or add a device'}</button>}
           </div>
           {full && !narrow && !comparing && <div className="rail-slot" ref={setRail} />}
         </aside>
 
         <div style={{ minWidth: 0 }}>
           {!full && single && !comparing && fields.length > 0 && (() => { const seen = all.find(d => d._id === single)?.lastSeenAt; return <p className="explore-showing">Newest reading <b>{seen ? timeAgo(seen) : 'none yet'}</b></p>; })()}
-          {fields.length > 0 && <div className="telemetry-fields" role="group" aria-label="Parameters">{fields.map(f => {
+          {fields.length > 0 && <div className="telemetry-fields" role="group" aria-label="Parameters">{(many && !every ? chosenFields : fields).map(f => {
             const isOn = selected.includes(f.key), v = single ? latest.values[single]?.[f.key] : undefined;
             return <button key={f.key} type="button" aria-pressed={isOn} className={isOn ? 'is-on' : ''} onClick={() => toggle(f.key)}>
               <span><i style={{ background: isOn ? (single && !comparing ? colors[f.key] : 'hsl(var(--fg))') : 'transparent' }} />{f.label}{f.main && <Star className="main-star" size={11} fill="currentColor" aria-label="Main measurement" />}</span>
               {single && !comparing && <b>{typeof v === 'boolean' ? (v ? 'On' : 'Off') : formatValue(v as number)} <small>{f.unit}</small></b>}
             </button>;
-          })}</div>}
+          })}{many && (every || chosenFields.length < fields.length) && <button type="button" className="is-more" aria-expanded={every} onClick={() => setEvery(!every)}><span>{every ? 'Show only the chosen ones' : `Choose from all ${fields.length}`}</span></button>}</div>}
 
           <div className="explorer-bar">
             {comparing ? <button type="button" className="btn btn-sm" onClick={() => change({ comparing: false })}>Back to the timeline</button> : (
@@ -336,8 +352,9 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
                 <RangePicker quiet ids={[]} tz={tz} value={{ id: 'custom', from: rest.from, to: rest.to }} onChange={r => 'from' in r && view.go(r.from, r.to)} />
                 {!live && <button type="button" className="btn btn-sm btn-primary" onClick={() => { const now = Date.now(); setAway(null); view.go(now - view.span, now); }}>Now <ArrowRight size={13} /></button>}
                 {zooms}
+                {full && <span className="explorer-out"><button type="button" className={`btn btn-sm ${options ? 'btn-on' : ''}`} aria-expanded={options} title="More ways to show and save the graph" onClick={() => setOptions(!options)}><SlidersHorizontal size={13} /> Options</button></span>}
               </div>)}
-            <div className="explorer-tools is-second">
+            {(!full || options || comparing) && <div className="explorer-tools is-second">
               {comparing && zooms}
               {comparing && <button type="button" className="btn btn-sm" onClick={() => runView.go(0, runView.max())}><Maximize2 size={13} /> Whole runs</button>}
               {!comparing && <>
@@ -349,27 +366,23 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
                 {!full && <button type="button" className={`btn btn-sm ${table ? 'btn-on' : ''}`} aria-pressed={table} onClick={() => { setTable(!table); try { localStorage.setItem(TABLE, table ? 'off' : 'on'); } catch { /* private window */ } }}><Table2 size={13} /> Table</button>}
                 {!full && devices.length > 0 && <Link className="btn btn-sm btn-icon" title="Export the readings or a report" aria-label="Export" to={reportLink(devices, { id: 'custom', from: rest.from, to: rest.to }, selected)}><Download size={14} /></Link>}
               </>}
-              {settled > 1 && <div className="seg" role="group" aria-label="Graph layout">
-                <button type="button" aria-pressed={!state.stacked} className={state.stacked ? '' : 'on'} onClick={() => change({ stacked: false })}>Overlaid</button>
-                <button type="button" aria-pressed={state.stacked} className={state.stacked ? 'on' : ''} onClick={() => change({ stacked: true })}>Stacked</button>
-              </div>}
-              {settled > 1 && !state.stacked && <button type="button" className={`btn btn-sm ${state.normalize ? 'btn-on' : ''}`} aria-pressed={state.normalize} onClick={() => change({ normalize: !state.normalize })} title="Draw each line from its own lowest (0%) to its own highest (100%), to compare shapes">Normalize</button>}
+              {(!full || comparing) && layout}
               <button type="button" className={`btn btn-sm is-fill ${state.area ? 'btn-on' : ''}`} aria-pressed={state.area} title="Colour the space under each line" onClick={() => change({ area: !state.area })}>Fill</button>
               {full && !comparing && <div className="explorer-out">
                 {devices.length > 0 && <Link className="btn btn-sm btn-icon" title="Export the readings or a report" aria-label="Export" to={reportLink(devices, { id: 'custom', from: rest.from, to: rest.to }, selected)}><Download size={14} /></Link>}
                 {drawn.length > 0 && <button type="button" className="btn btn-sm btn-icon" title="Save the graph as a picture" aria-label="Picture" onClick={() => void pictureOf(plot.current!, [...drawn, ...under], `${devices.map(nameOf).join(', ')}, ${formatMoment(view.from, tz)} to ${formatMoment(view.to, tz)}`).then(b => b && save(b, `Signal ${formatMoment(view.from, tz)}.png`))}><ImageIcon size={14} /></button>}
                 <button type="button" className={`btn btn-sm btn-icon hide-sm ${wide ? 'btn-on' : ''}`} aria-pressed={wide} aria-label={wide ? 'Leave focus' : 'Focus'} title={wide ? 'Bring back the menu and the devices' : 'Hide the menu and the devices for a larger graph'} onClick={() => setWide(!wide)}>{wide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
               </div>}
-            </div>
+            </div>}
           </div>
 
           {!comparing && away != null && !live && Date.now() - away > 10 * MINUTE && <p className="explorer-flat" role="status">Nothing has arrived since {formatMoment(away, tz)}, so this opened on the last readings.</p>}
 
-          {settled > 1 && !state.stacked && <div className="explorer-legend" role="group" aria-label="Bring one line forward">{drawn.filter(l => !overlays.some(o => o.trial && o.line === l)).map(l => (
+          {settled > 1 && !state.stacked && (!full || comparing || (narrow && !under.length)) && <div className="explorer-legend" role="group" aria-label="Bring one line forward">{drawn.filter(l => !overlays.some(o => o.trial && o.line === l)).map(l => (
             <button key={l.id} type="button" aria-pressed={pinned === l.id} className={pinned === l.id ? 'on' : ''} title={analysing && !comparing ? (l.device === WORKED ? 'Open this result' : `Use the tools on ${l.label}`) : pinned === l.id ? 'Show all equally' : `Keep ${l.label} in front`} onClick={() => (analysing && !comparing ? pickLine(l.id) : setPinned(p => (p === l.id ? null : l.id)))}
               onPointerEnter={() => setPointed(l.id)} onPointerLeave={() => setPointed(null)} onFocus={() => setPointed(l.id)} onBlur={() => setPointed(null)}><i style={{ background: l.color }} />{l.device === WORKED && <Glyph id={`+${analysis.steps.find(p => l.field.endsWith(`|~${p.id}`))?.type}`} />}{l.label}{l.unit && <small>{l.unit}</small>}</button>))}</div>}
 
-          {!comparing && drawn.length > 0 && (analysing && marked ? area : <div className="explore-line"><Showing view={view} tz={tz} />{analysing && <span>{lit?.trial ? <b className="is-trial">Preview: {lit.trial}. Click to keep it.</b> : select ? 'Drag across the graph to choose an area.' : ''}</span>}</div>)}
+          {!comparing && drawn.length > 0 && (analysing && marked ? area : <div className="explore-line"><Showing view={view} tz={tz} />{analysing && <span>{lit?.trial ? <b className="is-trial">Preview: {lit.trial}. Click to keep it.</b> : select ? 'Drag to choose an area.' : full && <button type="button" className="over-link" onClick={() => setSelect(true)}>Choose an area</button>}</span>}{full && layout}</div>)}
           <div className={`explore-plot ${full ? 'is-full' : ''}`} ref={plot}>
             {loading && <Working title="Loading the graph" />}
             {!drawn.length ? <div className="explorer-empty" style={{ height: 380 }}><span>{!all.length && !isLoading ? 'Add a device to see its readings here' : loading || isLoading ? '' : comparing ? 'These runs have none of the chosen parameters' : 'This device has not sent any readings yet'}</span></div>
@@ -377,8 +390,9 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
                 <div key={lane.key} className="explorer-lane"><div className="explorer-lane-name">{lane.own.length === 1 && <span className="chart-key" style={{ background: lane.own[0].color }} />}{lane.name}{lane.unit && <span className="faint">{lane.unit}</span>}</div>
                   <Timeline {...graph} normalize={false} lines={lane.own} height={comparing ? 220 : 140} showXAxis={i === lanes.length - 1 || comparing} label={lane.name} /></div>))
               : <><Timeline {...graph} lines={drawn} height={height} names={!under.length && settled > 1} label={drawn.map(l => l.label).join(', ')} />
-                {under.map((l, i) => <div key={l.id} className="explorer-lane is-under"><div className="explorer-lane-name"><span className="chart-key" style={{ background: l.color }} />{l.label}{l.unit && <span className="faint">{l.unit}</span>}</div>
-                  <Timeline {...graph} normalize={false} front={null} areas={[]} markers={[]} lines={[l]} height={i === under.length - 1 && i ? 160 : 136} showXAxis={i > 0 && i === under.length - 1} label={l.label} /></div>)}</>}
+                {lanes.map((lane, i) => <div key={lane.own[0].line.id} className="explorer-lane is-under"><div className="explorer-lane-name">{lane.own.length === 1 && <span className="chart-key" style={{ background: lane.own[0].line.color }} />}<b>{lane.what}</b>{lane.own.length === 1 && <span>{lane.own[0].of}</span>}{lane.unit && <span className="faint">{lane.unit}</span>}
+                  {lane.own.length > 1 && <span className="lane-keys">{lane.own.map(o => <button key={o.line.id} type="button" onPointerEnter={() => setPointed(o.line.id)} onPointerLeave={() => setPointed(null)} onClick={() => pickLine(o.line.id)}><i style={{ background: o.line.color }} />{o.of}</button>)}</span>}</div>
+                  <Timeline {...graph} normalize={state.normalize && lane.own.length > 1} front={lane.own.some(o => o.line.id === pointed) ? pointed : null} beside={null} areas={[]} markers={[]} lines={lane.own.map(o => o.line)} names={false} height={(lane.own.length > 1 ? 190 : 136) + (i === lanes.length - 1 && i ? 24 : 0)} showXAxis={i > 0 && i === lanes.length - 1} label={`${lane.what}, ${lane.own.map(o => o.of).join(', ')}`} /></div>)}</>}
             {nothing && !loading && <div className="explore-none"><strong>No readings here</strong>
               {near?.before != null && <button type="button" className="btn btn-sm btn-primary" onClick={() => view.go(near.before! - view.span * 0.95, near.before! + view.span * 0.05)}>Earlier: {formatMoment(near.before, tz)}</button>}
               {near?.after != null && <button type="button" className="btn btn-sm" onClick={() => view.go(near.after! - view.span * 0.05, near.after! + view.span * 0.95)}>Later: {formatMoment(near.after, tz)}</button>}</div>}
