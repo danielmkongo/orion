@@ -36,13 +36,14 @@ function daily(d: DeviceExport, key: string, hour: number[]): { follows: number;
 }
 
 /**
- * Which parameters to show hour by hour. What somebody chose comes first. Otherwise Orion works it out from the readings:
+ * Which parameters to show hour by hour. What somebody chose for this report comes first, then the main measurements starred
+ * on the device. For the rest Orion works it out from the readings:
  * what follows the time of day, moves most among its kind, or had something unusual, and no near copies of each other.
  */
 export function hourPicks(d: DeviceExport, r: Pick<ReportData, 'tz' | 'hours' | 'story' | 'pairMode' | 'pairs'>): HourPick[] {
   const numbers = d.fields.filter(f => f.kind === 'number'), mine = numbers.filter(f => r.hours?.includes(f.key));
   if (mine.length) return mine.map(field => ({ field, why: 'Chosen by you.' }));
-  const hour = hoursOf(d.t, r.tz), rated = numbers.flatMap(field => { const x = daily(d, field.key, hour); return x ? [{ field, ...x }] : []; });
+  const hour = hoursOf(d.t, r.tz), mains = numbers.filter(f => f.main).slice(0, 6), rated = numbers.flatMap(field => { const x = daily(d, field.key, hour); return x ? [{ field, ...x }] : []; });
   const list = rated.map(x => {
     const kin = Math.max(...rated.filter(o => o.field.unit === x.field.unit).map(o => o.moves));
     const odd = !!r.story?.highlights.some(h => h.deviceId === d.device.id && h.field === x.field.key && h.tone);
@@ -52,7 +53,8 @@ export function hourPicks(d: DeviceExport, r: Pick<ReportData, 'tz' | 'hours' | 
     const why = alert ? 'it raised an alert' : odd ? 'it had an unusual reading' : paired ? 'you chose it for a pair' : x.follows >= 0.35 ? `${Math.round(x.follows * 100)}% of its movement follows the time of day` : 'no measurement left has a clear daily pattern, and this one stands out most';
     return { field: x.field, score, why: `Chosen by Orion: ${why}.` };
   });
-  const out: typeof list = [], step = Math.max(1, Math.ceil(d.t.length / 4000));
+  const out: Array<HourPick & { score: number }> = mains.map(field => ({ field, score: 0, why: 'A main measurement of this device.' })), step = Math.max(1, Math.ceil(d.t.length / 4000));
+  for (const m of mains) { const i = list.findIndex(x => x.field === m); if (i >= 0) list.splice(i, 1); }
   while (out.length < SHOWN && list.length) {
     // Twenty temperatures that rise and fall together say one thing; the next one shown should say another, so other kinds go first.
     const last = out[out.length - 1];

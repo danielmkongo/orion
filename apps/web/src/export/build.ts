@@ -7,7 +7,7 @@ import { hourPicks } from './hours';
 import { linkSection, type Pair, type PairMode } from './links';
 import { dashes, distinctColors, seriesColor } from '@/components/charts/colors';
 
-export interface ExportField { key: string; label: string; unit: string; color?: string; dash?: string; kind: 'number' | 'text' }
+export interface ExportField { key: string; label: string; unit: string; color?: string; dash?: string; /** Starred on the device as what is being studied. */ main?: boolean; kind: 'number' | 'text' }
 type Cell = number | string | null;
 export interface DeviceExport {
   device: { id: string; name: string; category: string; serial: string; description: string; since: number };

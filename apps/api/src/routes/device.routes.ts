@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { forgetInsights } from '../services/insights.service.js';
 import { deviceService } from '../services/device.service.js';
 import type { JwtPayload } from '@orion/shared';
 import { telemetryService } from '../services/telemetry.service.js';
@@ -45,6 +46,7 @@ export async function deviceRoutes(app: FastifyInstance) {
     const { id } = req.params as any;
     const device = await deviceService.update(id, req.user.orgId, req.body as any);
     if (!device) return reply.code(404).send({ error: 'Device not found' });
+    if ((req.body as any)?.meta) forgetInsights(String(req.user.orgId));
     return reply.send(device);
   });
 

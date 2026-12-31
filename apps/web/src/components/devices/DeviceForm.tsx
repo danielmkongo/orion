@@ -2,7 +2,7 @@ import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X, Plus, Trash2, Check, Loader2, MapPin,
-  LineChart, AreaChart, BarChart2, Gauge, ScatterChart, Thermometer, Settings2,
+  LineChart, AreaChart, BarChart2, Gauge, ScatterChart, Thermometer, Settings2, Star,
 } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { devicesApi } from '@/api/devices';
@@ -22,6 +22,8 @@ export interface DataField {
   chartable?: boolean;
   chartType?: 'line' | 'area' | 'bar' | 'gauge' | 'scatter' | 'level';
   chartColor?: string;
+  /** What is being studied. It leads in graphs, reports, summaries and Analytics. */
+  main?: boolean;
 }
 
 interface Command {
@@ -823,6 +825,12 @@ export function DeviceForm({ onClose }: { onClose: () => void }) {
                                   value={field.label}
                                   onChange={e => updateField(i, { label: e.target.value })}
                                 />
+                                {field.type === 'number' && (
+                                  <button type="button" className={`metric-star in-row ${field.main ? 'is-on' : ''}`} aria-pressed={!!field.main} aria-label={`${field.label || field.key || 'New field'}: main measurement`}
+                                    title="Star what you are studying. It then leads in graphs, reports, summaries and Analytics" onClick={() => updateField(i, { main: field.main ? undefined : true })}>
+                                    <Star size={13} fill={field.main ? 'currentColor' : 'none'} />
+                                  </button>
+                                )}
                                 {field.type === 'number' && (
                                   <button
                                     title="Graph settings"

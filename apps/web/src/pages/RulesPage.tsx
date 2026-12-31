@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { mainFirst } from '@/lib/fields';
 import { OrionMap } from '@/components/map';
 import { geofenceApi } from '@/api/geofence';
 import { formatDistance } from '@/lib/geo';
@@ -351,7 +352,7 @@ function RuleModal({ rule, onClose }: { rule?: any; onClose: () => void }) {
   const next = () => { const problem = missing(step); if (problem) toast.error(problem); else setStep(s => s + 1); };
 
   const scoped = deviceScope === 'specific' ? devices.filter((d: any) => scopeIds.includes(d._id)) : devices;
-  const knownFields = [...new Set(scoped.flatMap((d: any) => (d.meta?.dataSchema?.fields ?? []).map((f: any) => f.key as string)).filter(Boolean))];
+  const knownFields = [...new Set(scoped.flatMap((d: any) => mainFirst((d.meta?.dataSchema?.fields ?? []).map((f: any) => f.key as string).filter(Boolean), d.meta?.dataSchema?.fields)))];
 
   const handleSubmit = async () => {
     if (!ruleName.trim()) { toast.error('Enter a rule name'); return; }

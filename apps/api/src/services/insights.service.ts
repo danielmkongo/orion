@@ -6,7 +6,7 @@ import { say, type PhraseKind } from './phrasebook.service.js';
 import { normaliseRange, telemetryService, type SeriesResult } from './telemetry.service.js';
 
 /** Finds what is worth saying about readings. All of it is arithmetic on this server; no reading leaves it. */
-export interface Finding { kind: PhraseKind; weight: number; tone?: 'warn' | 'bad'; t: number | null; field?: string; values: Record<string, string> }
+export interface Finding { kind: PhraseKind; weight: number; tone?: 'warn' | 'bad'; t: number | null; field?: string; main?: boolean; values: Record<string, string> }
 export interface Told { text: string; t: number | null; tone?: 'warn' | 'bad'; deviceId: string; device: string; field?: string }
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -86,7 +86,7 @@ export function findingsFor(e: DeviceExport, before: SeriesResult | null, tz: st
     if (idx.length < 6 || idx.every(i => v[i] === 0 || v[i] === 1)) continue; // too few, or an on/off switch
     let min = idx[0], max = idx[0], sum = 0;
     for (const i of idx) { if (lo[i]! < lo[min]!) min = i; if (hi[i]! > hi[max]!) max = i; sum += v[i]!; }
-    const avg = sum / idx.length, spread = hi[max]! - lo[min]!, base = { field: f.key }, p = { parameter: f.label };
+    const avg = sum / idx.length, spread = hi[max]! - lo[min]!, base = { field: f.key, ...(f.main ? { main: true } : {}) }, p = { parameter: f.label };
     const say = (x: number) => amount(x, f, spread);
     if (spread <= Math.abs(avg) * 0.02) { out.push({ ...base, kind: 'steady', weight: 8, t: null, values: { ...p, value: say(avg) } }); continue; }
 
@@ -142,6 +142,9 @@ async function study(orgId: string, id: string, from: number, to: number, back: 
   return { e, found: findingsFor(e, before, tz) };
 }
 
+/** Forgets what was said about an organisation, after a device in it changed what matters. */
+export function forgetInsights(orgId: string) { for (const k of remembered.keys()) if (k.includes(JSON.stringify(orgId))) remembered.delete(k); }
+
 export interface Story { headline: string; summary: string; advice: string; highlights: Told[] }
 
 export const insightsService = {
@@ -158,7 +161,9 @@ export const insightsService = {
         seen.push(...s.found.filter(f => !f.field || !ask.fields?.length || ask.fields.includes(f.field)).map(f => ({ ...f, e: s.e })));
       }
       if (!seen.length) return null;
-      seen.sort((a, b) => b.weight - a.weight);
+      // What is being studied goes ahead of the rest. A plain peak of it still gives way to real news elsewhere.
+      const worth = (f: Finding) => f.weight + (f.main ? 30 : 0);
+      seen.sort((a, b) => worth(b) - worth(a));
       const many = ask.deviceIds.length > 1;
       const wording = new Set<string>(), told = new Map<typeof seen[number], string>();
       const tell = (f: typeof seen[number]): Told => {
@@ -215,7 +220,7 @@ export const insightsService = {
       for (const d of devices.slice(0, 12)) {
         const s = await study(user.orgId, String(d._id), now - DAY, now, 7 * DAY, tz);
         // Averages of a day against a week, or a plain daily peak, are not news.
-        if (s) all.push(...s.found.filter(f => f.weight >= 40).map(f => ({ ...f, id: String(d._id), device: d.name })));
+        if (s) all.push(...s.found.filter(f => f.weight >= 40).map(f => ({ ...f, weight: f.weight + (f.main ? 15 : 0), id: String(d._id), device: d.name })));
       }
       return { all: all.sort((a, b) => b.weight - a.weight).slice(0, 40), any: devices.length > 0, quiet: devices.filter(d => now - +(d.lastSeenAt ?? 0) > DAY) };
     });

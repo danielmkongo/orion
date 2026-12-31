@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowRight, Download, FlaskConical, Hand, Image as ImageIcon, Link2, Maximize2, Minimize2, Minus, Plus, Radar, SquareDashedMousePointer, Table2, X } from 'lucide-react';
+import { ArrowDown, ArrowRight, Download, FlaskConical, Hand, Image as ImageIcon, Link2, Maximize2, Minimize2, Minus, Plus, Radar, SquareDashedMousePointer, Star, Table2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import apiClient from '@/api/client';
 import { devicesApi } from '@/api/devices';
@@ -25,7 +25,7 @@ import { pictureOf } from '@/components/explore/picture';
 import { TileStore } from '@/components/explore/tiles';
 import { TimeView } from '@/components/explore/view';
 import { useSocket } from '@/hooks/useSocket';
-import { deviceFields } from '@/lib/fields';
+import { deviceFields, startWith } from '@/lib/fields';
 import { reportLink } from '@/lib/report-link';
 import { useFmtTs } from '@/lib/use-fmt-ts';
 import { getCategoryIconInfo, timeAgo } from '@/lib/utils';
@@ -127,17 +127,17 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const waves = useMemo(() => latest.waves, [signature]);
   const fields = useMemo(() => { const out: FieldInfo[] = []; for (const id of shownDevices) for (const f of owned[id] ?? []) if (!out.some(o => o.key === f.key)) out.push(f); return out; }, [owned, shownDevices]);
-  const selected = useMemo(() => { const own = state.fields.filter(k => fields.some(f => f.key === k)); return own.length ? own : fields.slice(0, 1).map(f => f.key); }, [state.fields, fields]);
+  const selected = useMemo(() => { const own = state.fields.filter(k => fields.some(f => f.key === k)); return own.length ? own : startWith(fields, Math.min(4, Math.floor(MAX_LINES / Math.max(1, shownDevices.length)))); }, [state.fields, fields, shownDevices.length]);
 
   const only = (id: string) => {
-    if (devices.length === 1) remembered.current[devices[0]] = selected;
-    setPinned(null); if (id !== devices[0]) setMarked(null); change({ devices: [id], fields: remembered.current[id] ?? selected, comparing: false });
+    if (devices.length === 1) remembered.current[devices[0]] = state.fields; // empty while nobody chose, so each device opens with its own main measurements
+    setPinned(null); if (id !== devices[0]) setMarked(null); change({ devices: [id], fields: remembered.current[id] ?? state.fields, comparing: false });
   };
   const also = (id: string) => {
     if (devices.includes(id)) { if (devices.length > 1) change({ devices: devices.filter(d => d !== id) }); return; }
     if (devices.length >= MAX_DEVICES) { toast(`A graph can hold ${MAX_DEVICES} devices.`); return; }
     if ((devices.length + 1) * selected.length > MAX_LINES) { toast(`That would be more than ${MAX_LINES} lines. Choose fewer parameters first.`); return; }
-    change({ devices: [...devices, id], fields: selected, comparing: false });
+    change({ devices: [...devices, id], fields: state.fields.length ? selected : [], comparing: false });
   };
   const toggle = (key: string) => {
     const next = selected.includes(key) ? selected.filter(k => k !== key) : [...selected, key];
@@ -239,7 +239,7 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
 
   /* ── keeping and sharing ── */
   const current = useCallback((): ExploreState => ({ ...state, ...(full ? { analysis: { ...(state.analysis ?? NONE), open: true } } : {}), devices, fields: selected, comparing, ...(view.live ? { span: whole(view.span, view.span), from: undefined, to: undefined } : { from: whole(view.from, view.span), to: whole(view.to, view.span), span: undefined }) }), [state, devices, selected, comparing, view, full]);
-  useEffect(() => { if (!devices.length || !selected.length) return; try { sessionStorage.setItem(KEPT, JSON.stringify({ ...current(), analysis: state.analysis && { ...state.analysis, open: !full && state.analysis.open } })); } catch { /* private window */ } }, [current, state.analysis, full, rest, devices.length, selected.length]);
+  useEffect(() => { if (!devices.length || !selected.length) return; try { sessionStorage.setItem(KEPT, JSON.stringify({ ...current(), fields: state.fields, analysis: state.analysis && { ...state.analysis, open: !full && state.analysis.open } })); } catch { /* private window */ } }, [current, state.fields, state.analysis, full, rest, devices.length, selected.length]);
   const linkOf = (where: 'explore' | 'analytics', open?: string) => {
     const s = current(), q = new URLSearchParams();
     if (open) q.set('view', open);
@@ -310,7 +310,7 @@ function Explore({ full, start, opened, notice, onOpen }: { full: boolean; start
           {fields.length > 0 && <div className="telemetry-fields" role="group" aria-label="Parameters">{fields.map(f => {
             const isOn = selected.includes(f.key), v = single ? latest.values[single]?.[f.key] : undefined;
             return <button key={f.key} type="button" aria-pressed={isOn} className={isOn ? 'is-on' : ''} onClick={() => toggle(f.key)}>
-              <span><i style={{ background: isOn ? (single && !comparing ? colors[f.key] : 'hsl(var(--fg))') : 'transparent' }} />{f.label}</span>
+              <span><i style={{ background: isOn ? (single && !comparing ? colors[f.key] : 'hsl(var(--fg))') : 'transparent' }} />{f.label}{f.main && <Star className="main-star" size={11} fill="currentColor" aria-label="Main measurement" />}</span>
               {single && !comparing && <b>{typeof v === 'boolean' ? (v ? 'On' : 'Off') : formatValue(v as number)} <small>{f.unit}</small></b>}
             </button>;
           })}</div>}

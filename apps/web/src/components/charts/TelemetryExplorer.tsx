@@ -16,7 +16,8 @@ import {
   resolveRange, splitGaps, toInput, DAY, MINUTE, type Point, type TimeRange,
 } from './time';
 
-export interface FieldInfo { key: string; label: string; unit: string; color?: string }
+/** `main`: what is being studied, as starred on the device. */
+export interface FieldInfo { key: string; label: string; unit: string; color?: string; main?: boolean }
 
 const toPoint = ([ts, value, min, max]: SeriesPoint): Point => ({ ts, value, min, max });
 

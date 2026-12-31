@@ -8,7 +8,7 @@ import { MAX_FIELDS, normaliseRange, telemetryService } from './telemetry.servic
 
 type Cell = number | string | null;
 
-export interface ExportField { key: string; label: string; unit: string; color?: string; kind: 'number' | 'text' }
+export interface ExportField { key: string; label: string; unit: string; color?: string; kind: 'number' | 'text' ; main?: boolean}
 export interface DeviceExport {
   device: { id: string; name: string; category: string; serial: string; description: string; since: number };
   from: number;
@@ -43,7 +43,7 @@ function cell(v: unknown): Cell {
 function describe(device: any, key: string, kind: ExportField['kind']): ExportField {
   const f = (device.meta?.dataSchema?.fields ?? []).find((x: any) => x?.key === key);
   const label = typeof f?.label === 'string' ? f.label.trim() : '';
-  return { key, label: label && label !== key ? label : pretty(key), unit: String(f?.unit ?? '').trim(), color: f?.chartColor || undefined, kind };
+  return { key, label: label && label !== key ? label : pretty(key), unit: String(f?.unit ?? '').trim(), color: f?.chartColor || undefined, kind, ...(f?.main === true && kind === 'number' ? { main: true } : {}) };
 }
 
 function window(device: any, from: number, to: number) {
@@ -70,7 +70,9 @@ export async function exportDevice(orgId: string, deviceId: string, opts: { from
     alerts: alerts.reverse().map(a => ({ t: +a.createdAt, title: a.title, message: a.message, severity: a.severity })),
   };
   if (!total) return out;
-  const planned: string[] = (device.meta?.dataSchema?.fields ?? []).map((f: any) => f?.key).filter(isFieldKey);
+  // Main measurements come first, so they lead every report and are never the ones left out when there are too many.
+  const schema: any[] = device.meta?.dataSchema?.fields ?? [];
+  const planned: string[] = [...schema.filter(f => f?.main === true), ...schema.filter(f => f?.main !== true)].map(f => f?.key).filter(isFieldKey);
   const inOrder = (keys: string[]) => [...planned.filter(k => keys.includes(k)), ...keys.filter(k => !planned.includes(k))];
 
   if (total <= max) {

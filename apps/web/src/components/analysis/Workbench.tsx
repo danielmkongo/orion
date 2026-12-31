@@ -72,10 +72,10 @@ export function Workbench({ devices, owned, waves, lines, nameOf, from, to, live
     for (const s of sources.values()) {
       const got = series.get(s.id), shape = got?.v.length ? shapeOnce(got) : undefined, said = value.kinds[`${s.device}:${s.key}`], own = KINDS.find(k => k.kind === said)?.kind, same = s.step && stepOf(s.step.type)!.sameUnit ? out.get(s.of!) : undefined;
       const auto = same ? { kind: same.kind, why: 'as the signal it came from' } : recognise(s.step ? { key: '', label: '', unit: s.unit } : { key: s.key.replace(FORMULA, ''), label: s.label, unit: s.unit }, !!s.rate, s.step ? undefined : shape);
-      out.set(s.id, { id: s.id, device: s.device, key: s.key, label: s.label, unit: s.unit, kind: own ?? auto.kind, why: own ? 'set by you' : auto.why, chosen: !!own, step: s.rate ? 1000 / s.rate : got && got.v.length > 1 ? got.step : step, fast: !!s.rate, selected: on.has(s.id), binary: !!shape?.binary });
+      out.set(s.id, { id: s.id, device: s.device, key: s.key, label: s.label, unit: s.unit, kind: own ?? auto.kind, why: own ? 'set by you' : auto.why, chosen: !!own, step: s.rate ? 1000 / s.rate : got && got.v.length > 1 ? got.step : step, fast: !!s.rate, selected: on.has(s.id), binary: !!shape?.binary, main: !s.step && !!owned[s.device]?.some(f => f.key === s.key && f.main) });
     }
     return out;
-  }, [sources, series, picked, value.kinds, step]);
+  }, [sources, series, picked, value.kinds, step, owned]);
   const ctx = useMemo<Ctx>(() => ({ all: [...infos.values()], chosen: picked.map(id => infos.get(id)!).filter(Boolean), from: period.from, to: period.to }), [infos, picked, period]);
   const matches = useMemo(() => match(ctx), [ctx]);
   const good = useMemo(() => matches.filter(m => m.fit.state === 'best').sort((a, b) => a.fit.rank - b.fit.rank).slice(0, 8), [matches]);

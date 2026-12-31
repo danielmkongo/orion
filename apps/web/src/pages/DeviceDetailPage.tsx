@@ -13,9 +13,9 @@ import { fieldColors } from '@/components/charts/colors';
 import { RangePicker, TelemetryExplorer } from '@/components/charts/TelemetryExplorer';
 import { formatValue, preset, resolveRange, type TimeRange } from '@/components/charts/time';
 import { OrionMap } from '@/components/map';
-import { useDeviceFields } from '@/lib/fields';
+import { isMain, mainFirst, startWith, useDeviceFields, withStar } from '@/lib/fields';
 import { readLocation } from '@/lib/geo';
-import { ArrowLeft, Eye, EyeOff, Copy, RefreshCw, Terminal, Plus, Trash2, Check, ChevronDown, ChevronRight, Pencil, X, Share2, BarChart2, TableProperties, Globe, ExternalLink, LinkIcon, Cpu, FileCode, Save } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Copy, RefreshCw, Terminal, Plus, Trash2, Check, ChevronDown, ChevronRight, Pencil, X, Share2, BarChart2, TableProperties, Globe, ExternalLink, LinkIcon, Cpu, FileCode, Save, Star } from 'lucide-react';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import toast from 'react-hot-toast';
 import { CommandWidget } from '@/components/devices/CommandWidget';
@@ -221,18 +221,20 @@ export function DeviceDetailPage() {
     .filter((f: any) => !f.type || f.type === 'number')
     .filter((f: any) => f.key && !telemetryNumerics.some(([k]) => k === f.key))
     .map((f: any) => [f.key, null] as [string, null]);
-  const numericFields: Array<[string, number | null]> = [...telemetryNumerics, ...schemaNumerics];
+  const allNumerics = new Map<string, number | null>([...telemetryNumerics, ...schemaNumerics]);
+  const numericFields: Array<[string, number | null]> = mainFirst([...allNumerics.keys()], schemaFields).map(k => [k, allNumerics.get(k)!]);
   const fieldInfo = useDeviceFields(d, fields);
   const lineColors = fieldColors(fieldInfo, chartFields);
 
+  // Until somebody chooses, the graph shows the main measurements, or else the first parameter that has readings.
+  const choseFields = useRef(false);
+  const mainKeys = numericFields.filter(([k]) => isMain(schemaFields, k)).map(([k]) => k).join();
   useEffect(() => {
-    if (chartFields.length === 0 && numericFields.length > 0) {
-      const firstReal = telemetryNumerics[0]?.[0] ?? numericFields[0][0];
-      setChartFields([firstReal]);
-    } else if (chartFields.length > 0 && telemetryNumerics.length > 0 && !telemetryNumerics.some(([k]) => chartFields.includes(k))) {
-      setChartFields([telemetryNumerics[0][0]]);
-    }
-  }, [numericFields.length, telemetryNumerics.length]); // eslint-disable-line
+    const lost = telemetryNumerics.length > 0 && !telemetryNumerics.some(([k]) => chartFields.includes(k));
+    if (!numericFields.length || (choseFields.current && !lost)) return;
+    const real = fieldInfo.filter(f => telemetryNumerics.some(([k]) => k === f.key));
+    setChartFields(real.length ? startWith(real) : [numericFields[0][0]]);
+  }, [numericFields.length, telemetryNumerics.length, mainKeys]); // eslint-disable-line
 
   useEffect(() => { if (d?.apiKey) setCurrentKey(d.apiKey); }, [d?.apiKey]);
 
@@ -252,6 +254,7 @@ export function DeviceDetailPage() {
   const chartFieldMeta = schemaFields.find((f: any) => f.key === primaryField);
 
   function toggleField(k: string) {
+    choseFields.current = true;
     setChartFields(prev => prev.includes(k) ? (prev.length > 1 ? prev.filter(f => f !== k) : prev) : [...prev, k]);
     setTelemView('chart');
   }
@@ -371,6 +374,10 @@ export function DeviceDetailPage() {
       f.key === fieldKey ? { ...f, chartType } : f
     );
     patchDevice.mutate({ meta: { ...d.meta, dataSchema: { fields: newFields } } });
+  };
+
+  const star = (key: string, on: boolean) => {
+    if (d) patchDevice.mutate({ meta: { ...d.meta, dataSchema: { fields: withStar(schemaFields, key, on) } } });
   };
 
   const saveName = async () => {
@@ -612,12 +619,14 @@ export function DeviceDetailPage() {
             {numericFields.map(([k, v], i) => {
               const fMeta = schemaFields.find((f: any) => f.key === k);
               const fColor = lineColors[k] ?? fMeta?.chartColor ?? COLORS[i % COLORS.length];
-              const selected = chartFields.includes(k);
+              const selected = chartFields.includes(k), starred = isMain(schemaFields, k);
               return (
+                <div key={k} className="metric-tile">
                 <button
-                  key={k}
                   onClick={() => toggleField(k)}
+                  aria-pressed={selected}
                   style={{
+                    width: '100%', height: '100%',
                     padding: '18px 20px',
                     border: 'solid hsl(var(--border))', borderWidth: '0 1px 1px 0',
                     textAlign: 'left',
@@ -633,6 +642,10 @@ export function DeviceDetailPage() {
                     {formatValue(v)}
                   </div>
                 </button>
+                {(starred || d.apiKey) && <button type="button" className={`metric-star ${starred ? 'is-on' : ''}`} aria-pressed={starred} disabled={!d.apiKey || patchDevice.isPending}
+                  aria-label={`${fieldLabel(k)}: main measurement`} title={starred ? 'Main measurement. It leads in graphs, reports, summaries and Analytics' : 'Star what you are studying. It then leads in graphs, reports, summaries and Analytics'}
+                  onClick={() => star(k, !starred)}><Star size={14} fill={starred ? 'currentColor' : 'none'} /></button>}
+                </div>
               );
             })}
           </div>
@@ -1992,7 +2005,7 @@ export function DeviceDetailPage() {
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
                       <thead>
                         <tr style={{ background: 'hsl(var(--surface-raised))' }}>
-                          {['Key', 'Type', 'Display label', 'Unit', 'Chart', 'Color', ''].map((h, hi) => (
+                          {['Main', 'Key', 'Type', 'Display label', 'Unit', 'Chart', 'Color', ''].map((h, hi) => (
                             <th key={hi} style={{ padding: '8px 10px', textAlign: 'left', fontSize: 9, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'hsl(var(--muted-fg))', borderBottom: '1px solid hsl(var(--rule-ghost))' }}>{h}</th>
                           ))}
                         </tr>
@@ -2002,6 +2015,10 @@ export function DeviceDetailPage() {
                           const colorVal = /^#[0-9a-f]{3,6}$/i.test(f.chartColor ?? '') ? f.chartColor : COLORS[i % COLORS.length].startsWith('#') ? COLORS[i % COLORS.length] : '#ff5b1f';
                           return (
                           <tr key={i} style={{ borderBottom: '1px solid hsl(var(--rule-ghost))' }}>
+                            <td style={{ padding: '4px 6px', width: 40 }}>
+                              {(!f.type || f.type === 'number') && <button type="button" className={`metric-star in-row ${f.main ? 'is-on' : ''}`} aria-pressed={!!f.main} aria-label={`${f.label || f.key || 'New field'}: main measurement`} title="Star what you are studying"
+                                onClick={() => setSchemaEdits(prev => prev.map((x, j) => { if (j !== i) return x; const { main, ...rest } = x; return main ? rest : { ...rest, main: true }; }))}><Star size={14} fill={f.main ? 'currentColor' : 'none'} /></button>}
+                            </td>
                             <td style={{ padding: '4px 6px', width: 120 }}>
                               <input className="input" style={{ fontSize: 11, height: 28, fontFamily: 'var(--font-mono)' }}
                                 value={f.key ?? ''}

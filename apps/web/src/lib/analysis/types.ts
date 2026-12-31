@@ -6,6 +6,8 @@ export type Kind =
 
 /** What is known about a parameter before any analysis: enough to say which tools suit it. */
 export interface Info {
+  /** Starred on the device as what is being studied. */
+  main?: boolean;
   /** `device|key`, or `formula|key`. */
   id: string; device: string; key: string; label: string; unit: string;
   kind: Kind;

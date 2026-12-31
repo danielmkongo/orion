@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { mainFirst } from '@/lib/fields';
 import { Gauge } from '@/components/charts/Gauge';
 import GridLayout, { WidthProvider } from 'react-grid-layout';
 import '@/styles/grid-layout.css';
@@ -168,7 +169,7 @@ function SeriesRow({ series, index, devices, onUpdate, onRemove }: {
     staleTime: 300_000,
   });
   const srowLabel = makeFieldLabel(srowDevice?.meta?.dataSchema?.fields ?? []);
-  const fields = Object.keys(latestData?.fields ?? {}).filter(k => typeof latestData?.fields?.[k] === 'number');
+  const fields = mainFirst(Object.keys(latestData?.fields ?? {}).filter(k => typeof latestData?.fields?.[k] === 'number'), srowDevice?.meta?.dataSchema?.fields);
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 30px 28px', gap: 6, alignItems: 'center', padding: '6px 0', borderBottom: '1px solid hsl(var(--rule-ghost))' }}>
       <select className="select" value={series.deviceId} onChange={e => onUpdate(index, { ...series, deviceId: e.target.value, field: '' })} style={{ fontSize: 11 }}>
@@ -623,10 +624,10 @@ function WidgetDrawer({ open, editing, devices, onSave, onClose }: {
     .filter((f: any) => !f.type || f.type === 'number')
     .map((f: any) => f.key as string)
     .filter(Boolean);
-  const availableFields = [...new Set([
+  const availableFields = mainFirst([...new Set([
     ...Object.entries(latestData?.fields ?? {}).filter(([, v]) => typeof v === 'number').map(([k]) => k),
     ...drawerSchemaNumerics,
-  ])];
+  ])], drawerDevice?.meta?.dataSchema?.fields);
 
   const needsDevice    = !['status_grid', 'text', 'separator', 'multi_line_chart'].includes(type);
   const needsField     = ['line_chart', 'bar_chart', 'gauge', 'kpi_card', 'level', 'progress_bar', 'stat_card'].includes(type);

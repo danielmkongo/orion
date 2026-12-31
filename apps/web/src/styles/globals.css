@@ -841,6 +841,12 @@
   .telemetry-fields button:hover { background: hsl(var(--muted)); }
   .telemetry-fields button.is-on { background: hsl(var(--surface)); }
   .telemetry-fields span { display: flex; align-items: baseline; gap: 7px; font-size: 12px; line-height: 1.35; color: hsl(var(--muted-fg)); overflow-wrap: anywhere; }
+  .main-star { flex-shrink: 0; margin-left: auto; align-self: center; color: hsl(var(--primary)); }
+  .metric-tile { position: relative; min-width: 0; }
+  .metric-star { position: absolute; top: 4px; right: 5px; display: grid; place-items: center; width: 32px; height: 32px; border: 0; background: none; color: hsl(var(--muted-fg)); cursor: pointer; }
+  .metric-star.in-row { position: static; width: 28px; height: 28px; flex-shrink: 0; }
+  .metric-star:hover:not(:disabled), .metric-star.is-on { color: hsl(var(--primary)); } .metric-star:disabled { cursor: default; }
+  .metric-star:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: -2px; }
   .telemetry-fields i { width: 9px; height: 9px; flex-shrink: 0; border: 1px solid hsl(var(--border-strong)); }
   .telemetry-fields b { display: block; margin-top: 3px; font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
   .telemetry-fields small { font-size: 11.5px; font-weight: 400; color: hsl(var(--muted-fg)); }

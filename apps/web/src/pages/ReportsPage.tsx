@@ -10,7 +10,7 @@ import { RangePicker } from '@/components/charts/TelemetryExplorer';
 import { DAY, preset, resolveRange, type TimeRange } from '@/components/charts/time';
 import { MAX_DEVICES, dataWindow, fonts, loadReport, pickFields, reportHtml, toPng, type Graphs, type Progress, type ReportData, type Sections } from '@/export/build';
 import { Working } from '@/components/Working';
-import { MAX_PAIRS, cleanPairs, linkSection, nextPair, rankPairs, type Pair, type PairMode } from '@/export/links';
+import { MAX_PAIRS, cleanPairs, linkSection, nextPair, rankPairs, suggestPairs, type Pair, type PairMode } from '@/export/links';
 import { useFmtTs } from '@/lib/use-fmt-ts';
 import { saveBlob } from '@/lib/utils';
 import { useUIStore } from '@/store/ui.store';
@@ -143,7 +143,7 @@ export function ReportsPage() {
       if (e.data.mode !== 'mine') return change({ pairMode: 'auto', pairs: [] });
       const pairs = cleanPairs(e.data.pairs), d = e.data.add ? base?.devices.find(x => x.device.id === e.data.device) : undefined;
       if (d) {
-        const top = rankPairs(d).pairs.find(p => nextPair([p.a.key, p.b.key], pairs));
+        const top = [...suggestPairs(d), ...rankPairs(d).pairs].find(p => nextPair([p.a.key, p.b.key], pairs));
         const next = nextPair(d.fields.filter(f => f.kind === 'number').map(f => f.key), pairs, top && [top.a.key, top.b.key]);
         if (next && pairs.length < MAX_PAIRS) { pairs.push(next); added.current = d.device.id; }
       }
@@ -273,7 +273,7 @@ export function ReportsPage() {
               {SECTIONS.map(([key, name, about]) => <Fragment key={key}><label><input type="checkbox" checked={setup.show[key]} onChange={() => change({ show: { ...setup.show, [key]: !setup.show[key] } })} /><span>{name}<small>{about}</small></span></label>
                 {key === 'together' && setup.show.together && base && <button type="button" className="over-link rep-jump" onClick={() => { frame.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); ask({ orion: 'show', part: 'links' }); }}>Choose the pairs in the report</button>}
                 {key === 'rhythm' && setup.show.rhythm && hourly.length > 1 && <div className="rep-hours" role="group" aria-label="Measurements to show hour by hour">
-                  <small>{hoursOn.length ? 'Chosen by you' : 'Automatic: Orion picks what follows the time of day or stands out. Or choose:'}</small>
+                  <small>{hoursOn.length ? 'Chosen by you' : 'Automatic: the main measurements starred on the device, then what follows the time of day or stands out. Or choose:'}</small>
                   <div className="rep-chips">
                     <button type="button" aria-pressed={!hoursOn.length} onClick={() => change({ hours: [] })}>Automatic</button>
                     {hourly.map(([k, label]) => <button key={k} type="button" aria-pressed={hoursOn.includes(k)} onClick={() => change({ hours: hoursOn.includes(k) ? hoursOn.filter(x => x !== k) : [...hoursOn, k] })}>{label}</button>)}

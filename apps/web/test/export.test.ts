@@ -61,6 +61,9 @@ describe('workbook', () => {
     expect(got({ hours: ['random', 'still'] })).toEqual(['still', 'random']); // a person's choice wins, whatever it is
     expect(got({ hours: ['gone'] })).toEqual(got()); // chosen for another device
     expect(got({ story: { highlights: [{ deviceId: 'Pump', field: 'random', tone: 'warn' }] } })).toContain('random');
+    const starred = { ...d, fields: d.fields.map((f: any) => ({ ...f, main: f.key === 'random' || f.key === 'battery' })) };
+    expect(hourPicks(starred, report).map(p => p.field.key).slice(0, 2)).toEqual(['battery', 'random']); expect(hourPicks(starred, report)).toHaveLength(3); // stars first, then what Orion finds
+    expect(hourPicks(starred, { ...report, hours: ['copy'] }).map(p => p.field.key)).toEqual(['copy']); // and a choice for this report before either
     const sheet = sheetsFor({ ...report, devices: [d], hours: ['copy'] }).find(s => s.name === 'Hour by hour')!;
     expect((sheet.rows[0][0] as any).v).toContain('copy'); expect((sheet.rows[1][0] as any).v).toContain('Chosen by you'); expect(sheet.scales).toHaveLength(1);
   });

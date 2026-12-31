@@ -72,6 +72,31 @@ export function rankPairs(d: Pick<DeviceExport, 't' | 'fields' | 'cols'>): { mea
   });
 }
 
+export interface Suggestion { a: Field; b: Field; r: number; tag: string }
+/**
+ * The pairs Automatic shows. With main measurements: what each of them is most linked to. Otherwise the strongest links.
+ * Two sensors of one kind that say nearly the same thing give way to a link that tells more, such as warmth with humidity.
+ */
+export function suggestPairs(d: Pick<DeviceExport, 't' | 'fields' | 'cols'>): Suggestion[] {
+  const { pairs } = rankPairs(d), out: Suggestion[] = [], first = pairs[0];
+  const tells = (p: { a: Field; b: Field; r: number }) => { const r = Math.abs(p.r); return !p.a.unit || p.a.unit !== p.b.unit ? r : r * (r >= 0.9 ? 0.6 : 0.85); };
+  // A second pair of the same two kinds, say warmth and humidity again, mostly repeats the first.
+  const kinds = (p: { a: Field; b: Field }) => (p.a.unit && p.b.unit ? [p.a.unit, p.b.unit].sort().join('|') : ''), fresh = (p: { a: Field; b: Field }) => (out.some(o => kinds(o) && kinds(o) === kinds(p)) ? 0.5 : 1);
+  const add = (from: typeof pairs, tag: (p: typeof pairs[number]) => string) => {
+    for (const p of from.filter(p => Math.abs(p.r) >= WORTH_SHOWING - 0.05).sort((x, y) => tells(y) * fresh(y) - tells(x) * fresh(x))) {
+      if (out.some(o => samePair([o.a.key, o.b.key], [p.a.key, p.b.key]))) continue;
+      const r = linkOf(d.cols, p.a.key, p.b.key).r ?? 0; if (Math.abs(r) < WORTH_SHOWING) continue;
+      out.push({ a: p.a, b: p.b, r, tag: tag(p) }); return;
+    }
+  };
+  const mains = d.fields.filter(f => f.main && f.kind === 'number').slice(0, MAX_PAIRS);
+  // One link for each main measurement, and a second one when there is only one of them.
+  for (const m of mains) add(pairs.filter(p => p.a.key === m.key || p.b.key === m.key).map(p => (p.a.key === m.key ? p : { a: p.b, b: p.a, r: p.r })), () => `Most linked to ${m.label}`);
+  if (mains.length === 1) add(pairs.filter(p => p.a.key === mains[0].key || p.b.key === mains[0].key).map(p => (p.a.key === mains[0].key ? p : { a: p.b, b: p.a, r: p.r })), () => `Also linked to ${mains[0].label}`);
+  if (!out.length) while (out.length < SHOWN) { const n = out.length; add(pairs, p => (p === first ? 'Strongest pair' : 'Strong link')); if (out.length === n) break; }
+  return out;
+}
+
 const figure = (r: number) => (Math.abs(r) < 0.005 ? '0.00' : r.toFixed(2).replace('-', '\u2212'));
 
 /** How strong, and which way, in plain words. */
@@ -116,12 +141,13 @@ export function linkSection(d: DeviceExport, mode: PairMode = 'auto', pairs: Pai
   if (numbers.length < 2) return null;
   const { measured, pairs: ranked } = rankPairs(d);
   if (!ranked.length) return { note: 'Orion looked for measurements that move together, but no two of them both changed and shared enough readings to compare.', cards: [] };
-  const best = ranked[0], strong = ranked.filter(p => Math.abs(p.r) >= WORTH_SHOWING).slice(0, SHOWN);
+  const best = ranked[0], strong = suggestPairs(d), mains = numbers.filter(f => f.main), about = mains.map(f => f.label).join(' and '), found = strong.some(p => mains.some(m => m.key === p.a.key || m.key === p.b.key));
   const all = measured === 2 ? 'the two measurements' : `every pair of the ${measured} measurements`;
   if (!strong.length) return { note: `Orion compared ${all} by calculation and found no link strong enough to show. The closest was ${title(best.a, best.b)} (${figure(best.r)}).`, cards: [] };
+  const kept = measured === 2 ? '' : found ? ` and kept what is most linked to ${about}, the main ${mains.length > 1 ? 'measurements' : 'measurement'} of this device` : ' and kept strong links, putting different kinds of measurement before near copies';
   return {
-    note: `Orion found ${strong.length > 1 ? 'these pairs' : 'this pair'} by calculation: it compared ${all}${measured === 2 ? '' : ' and kept the strongest'}. ${CAUSE}`,
-    cards: strong.map((p, i) => ({ a: p.a.key, b: p.b.key, tag: i ? 'Next strongest' : 'Strongest pair', title: title(p.a, p.b), text: describeLink(p.r), plot: true })),
+    note: `Orion found ${strong.length > 1 ? 'these pairs' : 'this pair'} by calculation: it compared ${all}${kept}. ${mains.length && !found ? `Nothing was clearly linked to ${about}. ` : ''}${CAUSE}`,
+    cards: strong.map(p => ({ a: p.a.key, b: p.b.key, tag: p.tag, title: title(p.a, p.b), text: describeLink(p.r), plot: true })),
   };
 }
 

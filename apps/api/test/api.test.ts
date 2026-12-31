@@ -284,6 +284,14 @@ describe.skipIf(!LOCAL)('api', () => {
       expect(lines[1].startsWith(`"'=Export, ""me""",`)).toBe(true);
       expect(csv).not.toMatch(/,=1\+1/);
     });
+    it('puts a starred parameter first', async () => {
+      const get = async () => (await api('GET', `/export/device/${id}?from=${Date.now() - 24 * H}&to=${Date.now()}`, { token: a.accessToken })).data.fields;
+      const device = (await api('GET', `/devices/${id}`, { token: a.accessToken })).data, was = device.meta ?? {}, last = (await get()).filter((f: any) => f.kind === 'number').at(-1).key;
+      const others = (was.dataSchema?.fields ?? []).filter((f: any) => f.key !== last);
+      expect((await api('PATCH', `/devices/${id}`, { token: a.accessToken, body: { meta: { ...was, dataSchema: { fields: [...others, { key: last, type: 'number', main: true }] } } } })).status).toBe(200);
+      const now = await get(); expect(now[0]).toMatchObject({ key: last, main: true }); expect(now.filter((f: any) => f.main)).toHaveLength(1);
+      await api('PATCH', `/devices/${id}`, { token: a.accessToken, body: { meta: was } });
+    });
     it('keeps organisations apart', async () => {
       const token = b.accessToken;
       expect((await api('GET', `/export/device/${id}`, { token })).status).toBe(404);

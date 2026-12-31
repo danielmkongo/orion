@@ -51,6 +51,25 @@ describe('automatic pairs', () => {
   });
 });
 
+describe('main measurements in automatic pairs', () => {
+  const base = run(600, i => Math.sin(i / 20)) as number[], near = (k: number) => base.map(v => v * k + noise() * 0.02), d = make({ deep: near(1), shallow: near(1.1), inside: base.map(v => v + noise() * 1.2), damp: base.map(v => -v + noise() * 1.2), other: run(600, noise) });
+  d.fields.forEach(f => { f.unit = f.key === 'damp' ? '%' : 'C'; });
+  const star = (...keys: string[]) => ({ ...d, fields: d.fields.map(f => ({ ...f, main: keys.includes(f.key) })) });
+  it('do not stop at two sensors that say the same', () => {
+    expect(rankPairs(d).pairs[0]).toMatchObject({ a: { key: 'deep' }, b: { key: 'shallow' } });
+    expect(linkSection(d)!.cards[0]).toMatchObject({ b: 'damp' });
+  });
+  it('are what the pairs are about', () => {
+    const one = linkSection(star('inside'))!;
+    expect(one.cards).toHaveLength(2); expect(one.cards.every(c => c.a === 'inside')).toBe(true); expect(one.cards[0].tag).toBe('Most linked to INSIDE'); expect(one.note).toContain('INSIDE, the main measurement');
+    const two = linkSection(star('inside', 'damp'))!.cards;
+    expect(two.map(c => c.a)).toEqual(['inside', 'damp']); expect(new Set(two.map(c => [c.a, c.b].sort().join())).size).toBe(2);
+  });
+  it('say so when nothing is linked to them', () => {
+    const none = linkSection(star('other'))!; expect(none.note).toContain('Nothing was clearly linked to OTHER'); expect(none.cards.length).toBeGreaterThan(0);
+  });
+});
+
 describe('chosen pairs', () => {
   const d = make({
     a: run(100, i => i), up: run(100, i => i * 2 + 1), rnd: run(100, noise), fixed: run(100, () => 5),

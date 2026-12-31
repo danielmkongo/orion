@@ -4,6 +4,7 @@
  * Orion branding is the primary discovery surface for new users.
  */
 
+import { isMain, mainFirst } from '@/lib/fields';
 import { Gauge } from '@/components/charts/Gauge';
 import React, { useState, useEffect, useMemo, useRef, createContext, useContext } from 'react';
 import { useParams } from 'react-router-dom';
@@ -307,8 +308,8 @@ function DeviceShareView({ token, data }: { token: string; data: any }) {
     : '0 0 0 1px rgba(0,0,0,0.07), 0 24px 60px rgba(0,0,0,0.12), 0 4px 12px rgba(0,0,0,0.06)';
   const { device, sections = [], latest } = data;
   const fields: Record<string, number> = latest?.fields ?? {};
-  const numericFields = Object.entries(fields).filter(([, v]) => typeof v === 'number') as [string, number][];
   const schemaFields: any[] = device?.meta?.dataSchema?.fields ?? [];
+  const numericFields = mainFirst(Object.keys(fields).filter(k => typeof fields[k] === 'number'), schemaFields).map((k): [string, number] => [k, fields[k]]);
 
   const prettyKey = (k: string) =>
     k.replace(/([A-Z])/g, ' $1').replace(/[_-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).trim();
@@ -321,7 +322,7 @@ function DeviceShareView({ token, data }: { token: string; data: any }) {
   };
 
   const [telemView, setTelemView] = useState<'chart' | 'table'>('chart');
-  const [chartFields, setChartFields] = useState<string[]>([numericFields[0]?.[0] ?? ''].filter(Boolean));
+  const [chartFields, setChartFields] = useState<string[]>(() => { const main = numericFields.filter(([k]) => isMain(schemaFields, k)).slice(0, 4); return (main.length ? main : numericFields.slice(0, 1)).map(([k]) => k); });
   const [chartRange, setChartRange] = useState('24h');
 
   function toggleField(k: string) {

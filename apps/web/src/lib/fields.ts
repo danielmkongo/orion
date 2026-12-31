@@ -17,7 +17,7 @@ export function deviceFields(device: any, latest: Record<string, unknown> = {}):
     if (of && !schema.some(x => x.key === key)) return { key, label: `${of.label} ${kept![2] === 'rms' ? 'RMS' : 'peak'}`, unit: of.unit };
     const f = schema.find(x => x.key === key) ?? schema.find(x => loose(x.key ?? '') === loose(key));
     const label = f?.label?.trim();
-    return { key, label: label && label !== f.key ? label : pretty(key), unit: (f?.unit ?? '').trim(), color: f?.chartColor || undefined };
+    return { key, label: label && label !== f.key ? label : pretty(key), unit: (f?.unit ?? '').trim(), color: f?.chartColor || undefined, ...(f?.main === true ? { main: true } : {}) };
   };
   const sent = Object.entries(latest).filter(([, v]) => typeof v === 'number' || typeof v === 'boolean').map(([k]) => k);
   for (const k of Object.keys(device?.waves ?? {})) if (!sent.includes(k)) sent.push(k);
@@ -28,7 +28,26 @@ export function deviceFields(device: any, latest: Record<string, unknown> = {}):
   const planned = schema
     .filter(f => f.key && (!f.type || f.type === 'number' || f.type === 'boolean') && !sent.some(k => loose(k) === loose(f.key)))
     .map(f => f.key as string);
-  return [...sent, ...planned].map(describe);
+  return mainFirst([...sent, ...planned], schema, base).map(describe);
+}
+
+/** The starred parameter an entry of the schema stands for, however the device spells it. */
+export const isMain = (schema: any[], key: string): boolean => (schema.find(f => f?.key === key) ?? schema.find(f => loose(f?.key ?? '') === loose(key)))?.main === true;
+/** Main measurements first, everything else in the order it was. `of` names the signal a key was made from. */
+export function mainFirst(keys: string[], schema: any[] = [], of: (key: string) => string = k => k): string[] {
+  const main = (k: string) => isMain(schema, k) || isMain(schema, of(k) || k);
+  return [...keys.filter(main), ...keys.filter(k => !main(k))];
+}
+/** What a graph starts with when nobody has chosen: the main measurements, or else the first parameter. */
+export function startWith(fields: FieldInfo[], most = 4): string[] {
+  const main = fields.filter(f => f.main).slice(0, Math.max(1, most));
+  return (main.length ? main : fields.slice(0, 1)).map(f => f.key);
+}
+/** The schema with one parameter starred, or no longer. One the schema does not know yet is added to it. */
+export function withStar(schema: any[], key: string, on: boolean): any[] {
+  const at = [schema.findIndex(f => f?.key === key), schema.findIndex(f => loose(f?.key ?? '') === loose(key))].find(i => i >= 0) ?? -1;
+  if (at < 0) return on ? [...schema, { key, label: '', type: 'number', unit: '', main: true }] : schema;
+  return schema.map((f, i) => { if (i !== at) return f; const { main: _, ...rest } = f; return on ? { ...rest, main: true } : rest; });
 }
 
 export function useDeviceFields(device: any, latest?: Record<string, unknown>): FieldInfo[] {

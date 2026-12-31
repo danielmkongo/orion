@@ -34,6 +34,10 @@ describe('findings', () => {
     const slower = [...Array.from({ length: 900 }, () => 1), ...Array.from({ length: 36 }, () => 15.1)]; // slows down, still sending
     expect(at(slower)).not.toContain('silence'); expect(at([...slower, 40, ...every(15)])).toContain('silence');
   });
+  it('marks what is said about a main measurement', () => {
+    const e = device(wave); e.fields[0].main = true; const all = findingsFor(e, before(90, 110, 100), 'UTC', to);
+    expect(all.filter(f => f.field === 'level').every(f => f.main)).toBe(true); expect(findingsFor(device(wave), null, 'UTC', to).some(f => f.main)).toBe(false);
+  });
   it('does not call a machine that starts and stops odd', () => {
     expect(kinds(device(i => (i % 9 < 5 ? 0 : 55)))).not.toContain('spike');
   });

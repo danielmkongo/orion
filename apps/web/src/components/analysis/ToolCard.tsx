@@ -19,11 +19,11 @@ export interface CardProps {
 /** One tool at work: what it takes, its settings, and what it found. */
 export function ToolCard({ tool, params, ctx, infos, sources, slow, tz, onParams, onRemove, onAgain, onShow }: CardProps) {
   const { from, to } = ctx, [more, setMore] = useState(false);
-  /* What goes in: a parameter a person chose, or else the one that suits the tool best. */
+  /* What goes in: a parameter a person chose for this tool, or else a main measurement it can work on, or else the one that suits it best. */
   const input = useMemo(() => {
     const real = (id: unknown) => (typeof id === 'string' && infos.has(id) ? id : undefined);
     if (tool.takes === 'many') return {} as Record<string, string>;
-    if (tool.takes === 'one') { const best = [...ctx.chosen].map(x => ({ x, r: tool.fit(x, ctx).rank })).sort((a, b) => a.r - b.r)[0]; const id = real(params['@x']) ?? best?.x.id; return id ? { x: id } : {}; }
+    if (tool.takes === 'one') { const best = [...ctx.chosen].map(x => { const f = tool.fit(x, ctx); return { x, r: f.rank - (x.main && f.state !== 'no' ? 100 : 0) }; }).sort((a, b) => a.r - b.r)[0]; const id = real(params['@x']) ?? best?.x.id; return id ? { x: id } : {}; }
     const own = fill(tool.takes, ctx), out: Record<string, string> = {}; for (const r of tool.takes) { if (params[`@${r.id}`] === LEAVE) continue; const id = real(params[`@${r.id}`]) ?? own[r.id]; if (id) out[r.id] = id; } return out;
   }, [tool, params, ctx, infos]);
   const main = infos.get(input.x ?? input.a ?? '') ?? (tool.takes === 'many' ? ctx.chosen[0] : infos.get(Object.values(input)[0] ?? ''));
